@@ -96,7 +96,8 @@ fn url_after_scheme(url: &str) -> &str {
 }
 
 /// 取 URL 的主机名：小写，去掉 userinfo、端口与末尾的点；IPv6 取方括号里的部分。
-fn url_host(url: &str) -> String {
+/// pub(crate)：engine.rs 的 OpenCode 网关识别复用同一套主机提取。
+pub(crate) fn url_host(url: &str) -> String {
     let rest = url_after_scheme(url.trim());
     let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
     // userinfo 里也可能带 @，只认最后一个 @ 之后的主机部分，

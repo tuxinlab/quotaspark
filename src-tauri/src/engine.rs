@@ -68,6 +68,24 @@ fn strip_context_marker(model: &str) -> String {
     }
 }
 
+/// 上游是否为 OpenCode 网关（opencode.ai 及其子域名）。
+///
+/// 该网关（https://opencode.ai/v2/docs/console/go/#where-can-i-use-it）要求常规
+/// 请求携带**稳定的 `x-opencode-session` 会话头**（用于路由与提示缓存，缺失直接
+/// 400 MissingSessionID），且客户端应自报 User-Agent 而非通用 SDK 名。
+fn is_opencode_upstream(base_url: &str) -> bool {
+    let host = crate::quota::url_host(base_url);
+    host == "opencode.ai" || host.ends_with(".opencode.ai")
+}
+
+/// OpenCode 网关的会话 ID：按 provider 稳定派生（激活请求 = 每个供应商一个固定
+/// 会话，网关据此做上游路由与提示缓存，跨天激活保持同一会话命中缓存）。
+fn opencode_session_id(seed: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let hex = format!("{:x}", Sha256::digest(seed.as_bytes()));
+    format!("qs-{}", &hex[..32])
+}
+
 /// 发送一次最小激活请求。HTTP 2xx 即视为窗口已激活。
 pub async fn activate(p: &ProviderConfig) -> Result<String, String> {
     if p.api_key.trim().is_empty() {
@@ -106,6 +124,20 @@ pub async fn activate(p: &ProviderConfig) -> Result<String, String> {
             .header("x-api-key", &p.api_key)
             .header("anthropic-version", "2023-06-01"),
     };
+    if is_opencode_upstream(&p.base_url) {
+        // 会话种子：provider id 稳定；同步导入/重建后 id 不变，跨升级保持同一会话
+        let seed = if p.id.trim().is_empty() {
+            format!("{}|{}", p.base_url, model)
+        } else {
+            p.id.clone()
+        };
+        req = req
+            .header("x-opencode-session", opencode_session_id(&seed))
+            .header(
+                "User-Agent",
+                format!("quotaspark/{}", env!("CARGO_PKG_VERSION")),
+            );
+    }
 
     let started = std::time::Instant::now();
     let resp = req.send().await.map_err(net_err::describe)?;
@@ -139,6 +171,39 @@ mod tests {
         assert_eq!(strip_context_marker("[1m]"), "");
         // 多字节字符结尾不能 panic
         assert_eq!(strip_context_marker("模型名上下"), "模型名上下");
+    }
+
+    #[test]
+    fn test_is_opencode_upstream() {
+        // 官方两个入口（旧 /zen/go 与现行文档地址 /inference/go）
+        assert!(is_opencode_upstream("https://opencode.ai/zen/go"));
+        assert!(is_opencode_upstream(
+            "https://opencode.ai/inference/go/anthropic"
+        ));
+        assert!(is_opencode_upstream("HTTPS://OpenCode.AI/zen/go/v1"));
+        // 子域名算；中转站路径里带官方域名、仿冒域名不算
+        assert!(is_opencode_upstream("https://api.opencode.ai/v1"));
+        assert!(!is_opencode_upstream(
+            "https://relay.example.com/opencode.ai/zen/go"
+        ));
+        assert!(!is_opencode_upstream("https://opencode.ai.example.com/v1"));
+        assert!(!is_opencode_upstream("https://open.opencodeai.com/v1"));
+        // 本机 Ollama 等其他供应商不受影响
+        assert!(!is_opencode_upstream("https://api.deepseek.com/anthropic"));
+    }
+
+    #[test]
+    fn test_opencode_session_id() {
+        // 稳定：同一 seed 派生同一会话 ID（跨天激活保持同一会话）
+        assert_eq!(opencode_session_id("p_123"), opencode_session_id("p_123"));
+        // 不同供应商不同会话；格式为 qs- + 32 位十六进制
+        assert_ne!(opencode_session_id("p_123"), opencode_session_id("p_456"));
+        for seed in ["p_123", "", "中文供应商"] {
+            let id = opencode_session_id(seed);
+            assert!(id.starts_with("qs-"), "{id}");
+            assert_eq!(id.len(), 35, "{id}");
+            assert!(id[3..].chars().all(|c| c.is_ascii_hexdigit()), "{id}");
+        }
     }
 
     #[test]
