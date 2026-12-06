@@ -476,7 +476,11 @@ pub fn spawn_activation(
             } else {
                 None
             };
-            if let Some((confirm_ok, confirm_detail)) = window_confirm(&q, expected_reset) {
+            if let Some((confirm_ok, confirm_detail)) = window_confirm(
+                &q,
+                expected_reset,
+                quota::detect_kind(&p.base_url).map(quota::detect_label),
+            ) {
                 log_and_emit(
                     &app,
                     &shared,
@@ -577,20 +581,27 @@ const CONFIRM_TOLERANCE_MS: i64 = 45 * 60 * 1000;
 /// - 定时触发（expected_reset_ms = 本次激活 + 5h）：重置时间与预期偏差超过
 ///   容差 → 判定请求被仍在活动的旧窗口吸收，本次没有点燃新窗口
 /// - 手动激活不比对预期，只要窗口点亮即视为成功
+///   `label`：供应商展示名（探测失败为 None），个别供应商的记账特性需要单独说明
 fn window_confirm(
     q: &quota::QuotaResult,
     expected_reset_ms: Option<i64>,
+    label: Option<&str>,
 ) -> Option<(bool, String)> {
     if !q.ok {
         return None;
     }
     let five = q.tiers.iter().find(|t| t.name == "五小时窗口")?;
     let Some(reset) = &five.resets_at else {
-        return Some((
-            false,
+        // OpenCode 网关对 max_tokens=1 这类极小请求的记账延迟可达数小时
+        //（percent 会长时间停在 0，resetsAt 是「now+窗口」的占位值），
+        //「未点亮」并不代表请求没生效——按供应商单独说明，避免每天定时
+        // 激活都出一次红色误报。
+        let detail = if label == Some("OpenCode Go") {
+            "请求成功，五小时窗口未确认点亮（OpenCode 网关对极小请求的记账延迟可达数小时，接口未返回活动窗口不等于没生效；窗口按最后一次请求 + 5 小时滚动）"
+        } else {
             "请求成功但五小时窗口未点亮（额度接口未返回活动窗口；若刚激活可能是统计延迟，可稍后刷新复核）"
-                .into(),
-        ));
+        };
+        return Some((false, detail.into()));
     };
     let Some(expected) = expected_reset_ms else {
         return Some((true, format!("窗口点亮中（{reset} 重置）")));
@@ -652,7 +663,7 @@ mod tests {
             Some("09-30 15:31"),
             Some((expected - 60_000) / 1000),
         )]);
-        let (ok, detail) = window_confirm(&q, Some(expected)).unwrap();
+        let (ok, detail) = window_confirm(&q, Some(expected), None).unwrap();
         assert!(ok);
         assert!(detail.contains("已确认窗口点亮"));
         // 重置时间偏差 2 小时 → 判定被旧窗口吸收
@@ -660,25 +671,35 @@ mod tests {
             Some("09-30 13:31"),
             Some((expected - 7_200_000) / 1000),
         )]);
-        let (ok, detail) = window_confirm(&q, Some(expected)).unwrap();
+        let (ok, detail) = window_confirm(&q, Some(expected), None).unwrap();
         assert!(!ok);
         assert!(detail.contains("吸收"));
         // 无重置时间 → 未点亮
         let (ok, detail) =
-            window_confirm(&q_ok(vec![five_tier(None, None)]), Some(expected)).unwrap();
+            window_confirm(&q_ok(vec![five_tier(None, None)]), Some(expected), None).unwrap();
         assert!(!ok);
         assert!(detail.contains("未点亮"));
+        // OpenCode Go 无重置时间：按其记账特性单独说明（不是通用的「未点亮」）
+        let (ok, detail) = window_confirm(
+            &q_ok(vec![five_tier(None, None)]),
+            Some(expected),
+            Some("OpenCode Go"),
+        )
+        .unwrap();
+        assert!(!ok);
+        assert!(detail.contains("记账延迟"));
+        assert!(!detail.contains("未点亮"));
         // 手动激活：不比对预期，只要点亮即绿
         let q = q_ok(vec![five_tier(
             Some("09-30 13:31"),
             Some((expected - 7_200_000) / 1000),
         )]);
-        let (ok, detail) = window_confirm(&q, None).unwrap();
+        let (ok, detail) = window_confirm(&q, None, None).unwrap();
         assert!(ok);
         assert!(detail.contains("窗口点亮中"));
         // 按量余额类（没有五小时窗口档位）与查询失败 → 不做确认
-        assert!(window_confirm(&q_ok(vec![]), Some(expected)).is_none());
-        assert!(window_confirm(&quota::QuotaResult::default(), Some(expected)).is_none());
+        assert!(window_confirm(&q_ok(vec![]), Some(expected), None).is_none());
+        assert!(window_confirm(&quota::QuotaResult::default(), Some(expected), None).is_none());
     }
 
     /// 回归测试：同步导入循环会在极短时间内连续生成多个 id，
