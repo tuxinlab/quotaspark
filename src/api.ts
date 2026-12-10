@@ -36,6 +36,8 @@ export interface ProviderConfig {
   model: string;
   format: string;
   enabled: boolean;
+  /** 触发方式："schedule" 到点主动发（默认）/ "auto_empty" 窗口一空就点燃 */
+  trigger_mode: string;
   times: string[];
   cc_provider_id: string | null;
   cc_app_type: string | null;
@@ -69,8 +71,8 @@ export const api = {
     invoke<ProviderConfig>("save_provider", { provider }),
   deleteProvider: (id: string) => invoke<void>("delete_provider", { id }),
   reorderProviders: (ids: string[]) => invoke<void>("reorder_providers", { ids }),
-  setSchedule: (id: string, enabled: boolean, times: string[]) =>
-    invoke<void>("set_schedule", { id, enabled, times }),
+  setSchedule: (id: string, enabled: boolean, times: string[], triggerMode?: string) =>
+    invoke<void>("set_schedule", { id, enabled, times, triggerMode: triggerMode ?? null }),
   activateNow: (id?: string) => invoke<number>("activate_now", { id: id ?? null }),
   queryQuota: (id: string) => invoke<void>("query_quota", { id }),
   getAutostart: () => invoke<boolean>("get_autostart"),

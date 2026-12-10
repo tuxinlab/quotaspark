@@ -130,6 +130,7 @@ pub async fn sync_from_cc(
                     model: c.model,
                     format: "anthropic".into(),
                     enabled: false,
+                    trigger_mode: "schedule".into(),
                     times: Vec::new(),
                     cc_provider_id: Some(c.cc_id),
                     cc_app_type: Some("claude".into()),
@@ -320,6 +321,7 @@ pub fn set_schedule(
     id: String,
     enabled: bool,
     times: Vec<String>,
+    trigger_mode: Option<String>,
 ) -> Result<(), String> {
     let times: Vec<String> = times.iter().map(|t| t.trim().to_string()).collect();
     for t in &times {
@@ -327,6 +329,11 @@ pub fn set_schedule(
             return Err(format!("时间格式错误：{t}（应为 HH:MM）"));
         }
     }
+    // 触发方式只接受这两个值，其他输入（含旧前端不传）一律回落到时间模式
+    let mode = match trigger_mode.as_deref().map(str::trim) {
+        Some("auto_empty") => "auto_empty",
+        _ => "schedule",
+    };
     let mut st = state.0.lock().unwrap();
     let p = st
         .config
@@ -335,6 +342,7 @@ pub fn set_schedule(
         .find(|p| p.id == id)
         .ok_or_else(|| "供应商不存在".to_string())?;
     p.enabled = enabled;
+    p.trigger_mode = mode.to_string();
     p.times = times;
     st.config.save(&st.config_path)?;
     notify(&app);

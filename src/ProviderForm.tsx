@@ -15,6 +15,7 @@ const BLANK: ProviderConfig = {
   model: "",
   format: "anthropic",
   enabled: false,
+  trigger_mode: "schedule",
   times: [],
   cc_provider_id: null,
   cc_app_type: null,

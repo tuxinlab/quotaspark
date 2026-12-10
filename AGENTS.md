@@ -32,7 +32,9 @@ cd src-tauri && cargo fmt && cargo clippy -- -D warnings   # 须零警告
   UpdateButton.tsx、api.ts（Tauri invoke 封装）。样式只写在 `src/App.css`。
 - `src-tauri/src/`：
   - `commands.rs` — Tauri 命令层（前端 invoke 入口），保持薄，业务逻辑放对应模块
-  - `engine.rs` — 激活引擎；模型名会剥掉 cc-switch 的 `[1M]` 后缀
+  - `engine.rs` — 激活引擎；模型名会剥掉 cc-switch 的 `[1M]` 后缀；请求结果三分
+  - `activation.rs` — 激活前后判定：上层额度耗尽预检、结果三分（超时不重试）、
+    后置确认（Confirmed/Pending/NotLit）、空窗自动点燃判定
   - `quota.rs` — 15 家供应商额度/余额查询（端点与解析移植自 cc-switch，含 Command Code、小米 MiMo、Ollama Cloud；识别按域名边界匹配）
   - `net_err.rs` — 网络错误分类（防火墙 / 拒连 / 超时 / DNS / TLS）与文案，错误里去掉 URL
   - `scheduler.rs` — 30s tick 调度 + 触发去重（去重键持久化在配置，重启不重发）

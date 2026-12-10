@@ -3,9 +3,17 @@
 //! 当天该时刻尚未触发过（去重键持久化在配置里，应用重启也不会重复发）。
 //! 上次成功激活点燃的 5 小时窗口尚未过期时，推迟到过期后再发——窗口内的
 //! 请求只会被算进旧窗口（HTTP 200 但不点亮新窗口），详见 scheduled_delay_ms。
+//!
+//! 两种触发方式（`ProviderConfig.trigger_mode`）：
+//! - `schedule`（默认）：到用户配置的时刻主动发，把窗口挪到指定位置
+//! - `auto_empty`：额度窗口一空出来就立刻点燃，别让窗口空着（判定见
+//!   `activation::auto_empty_decision`）
 
+use crate::activation;
 use crate::commands;
 use crate::engine::WINDOW_MS;
+use crate::quota;
+use crate::state::log_and_emit;
 use crate::state::{now_ms, Inner};
 use crate::store::ProviderConfig;
 use chrono::{Local, NaiveTime, Timelike};
@@ -50,6 +58,8 @@ async fn run_tick(app: &AppHandle, shared: &Arc<Mutex<Inner>>) {
     let now_millis = now_ms();
 
     let mut due: Vec<(ProviderConfig, i64, String)> = Vec::new();
+    // 自动点燃模式：需要查额度才能判定，先收集候选，出锁后处理
+    let mut auto_candidates: Vec<(ProviderConfig, Option<i64>, String)> = Vec::new();
     let fired;
     {
         let mut st = shared.lock().unwrap();
@@ -57,6 +67,26 @@ async fn run_tick(app: &AppHandle, shared: &Arc<Mutex<Inner>>) {
         let config = &mut st.config;
         for p in config.providers.iter_mut() {
             if !p.enabled {
+                continue;
+            }
+            if p.trigger_mode == "auto_empty" {
+                // 每个时段最多查一次额度；这里只记录候选，判定在锁外做
+                //（Mutex 不可跨 await：先把数据拷出来）
+                let key = format!("{}|{}|auto", p.id, today);
+                if config.last_fired.get(&p.id).map(String::as_str) == Some(key.as_str()) {
+                    continue;
+                }
+                if config.uncertain_fired.get(&p.id).map(String::as_str) == Some(key.as_str()) {
+                    continue;
+                }
+                let last = config.last_activated.get(&p.id).copied();
+                // 最小间隔：刚点燃过就不必再查额度了（省一次网络请求）
+                if let Some(t) = last {
+                    if !crate::activation::auto_empty_min_interval_ok(t, now_millis) {
+                        continue;
+                    }
+                }
+                auto_candidates.push((p.clone(), last, key));
                 continue;
             }
             for t in p.times.clone() {
@@ -94,6 +124,51 @@ async fn run_tick(app: &AppHandle, shared: &Arc<Mutex<Inner>>) {
     if fired {
         let st = shared.lock().unwrap();
         let _ = st.config.save(&st.config_path);
+    }
+    // 自动点燃：查一次额度，按 activation::auto_empty_decision 判定
+    for (p, last_activated, key) in auto_candidates {
+        let q = quota::query_quota(&p).await;
+        match activation::auto_empty_decision(&q, last_activated, now_millis) {
+            activation::AutoEmpty::Fire => {
+                {
+                    let mut st = shared.lock().unwrap();
+                    st.config.last_fired.insert(p.id.clone(), key.clone());
+                    let _ = st.config.save(&st.config_path);
+                }
+                // 延迟交给 scheduled_delay_ms 兜底（正常情况下窗口已空，delay=0）
+                let delay = scheduled_delay_ms(last_activated, now_millis, now_millis);
+                commands::spawn_activation_with_key(
+                    app.clone(),
+                    shared.clone(),
+                    p,
+                    true,
+                    delay,
+                    Some(key),
+                );
+            }
+            activation::AutoEmpty::Skip(reason) => {
+                // 记一次日志便于排查（每个时段只报一次）
+                let mut st = shared.lock().unwrap();
+                if st.config.last_fired.get(&p.id).map(String::as_str) != Some(key.as_str()) {
+                    st.config.last_fired.insert(p.id.clone(), key);
+                    let _ = st.config.save(&st.config_path);
+                    drop(st);
+                    log_and_emit(
+                        app,
+                        shared,
+                        crate::store::LogEntry {
+                            ts: now_ms(),
+                            provider_id: p.id.clone(),
+                            provider_name: p.name.clone(),
+                            kind: "activate".into(),
+                            ok: true,
+                            detail: format!("自动点燃跳过：{reason}"),
+                        },
+                    );
+                }
+            }
+            activation::AutoEmpty::Wait => {}
+        }
     }
     for (p, delay, key) in due {
         commands::spawn_activation_with_key(app.clone(), shared.clone(), p, true, delay, Some(key));

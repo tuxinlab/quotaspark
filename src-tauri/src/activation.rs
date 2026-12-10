@@ -215,6 +215,81 @@ fn find_five_hour(q: &QuotaResult) -> Option<&QuotaTier> {
         .find(|t| tier_level(&t.name) == TierLevel::FiveHour)
 }
 
+// ── 空窗自动点燃（trigger_mode = "auto_empty"）──────────────────
+//
+// 与「自定义时间」模式的差别：时间模式是「到点了就发，把窗口挪到指定位置」；
+// 自动模式是「窗口一空出来就立刻发，别让额度闲着」。
+//
+// 借鉴 cc-switch 社区 PR（#7351/#8420）的判定纪律，但要适配我们的场景：
+// 他们要求 used_percent *精确* 为 0（0.001 都不算）才发，因为他们的目标窗口
+// 归零是「上一个窗口彻底结束」的强信号。我们的供应商返回的是整数百分比，
+// 1% 可能实际是 0.4%，若照抄精确为 0 会导致**永远无法触发**；
+// 所以判据改为「用量 <= 阈值」且「没有活动窗口（重置时间已过或缺失）」。
+//
+// 另外多一道保险：上层额度（周/月）耗尽时不发——同 precheck。
+
+/// 自动点燃的用量阈值（百分点）。见上文：整数百分比下不能要求精确为 0。
+/// 取 0 表示只看「用量为 0」；考虑到某些网关在窗口刚重置时先返回 1%，
+/// 这里放到 1 且额外要求「窗口不活跃」双重确认。
+const AUTO_EMPTY_MAX_USED_PCT: f64 = 1.0;
+
+/// 自动点燃判定结论。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AutoEmpty {
+    /// 窗口空着，可以点燃
+    Fire,
+    /// 窗口还在用，等着
+    Wait,
+    /// 不该发（附原因）
+    Skip(String),
+}
+
+/// 判断某个供应商此刻是否该「空窗自动点燃」。
+///
+/// `q`：刚查到的额度；`last_fired_at`：上次自动点燃的时刻（毫秒）；
+/// `now_ms`：当前时间。返回 `Fire` 时调用方还应保证最小间隔（见
+/// [`auto_empty_min_interval_ok`]）。
+pub fn auto_empty_decision(q: &QuotaResult, last_fired_at: Option<i64>, now_ms: i64) -> AutoEmpty {
+    if !q.ok {
+        // 查不到额度就不动：自动模式完全依赖额度观测，宁可不动也不能瞎发
+        return AutoEmpty::Wait;
+    }
+    // 上层额度耗尽：发了也用不上
+    if let Precheck::Skip(reason) = precheck(Some(q)) {
+        return AutoEmpty::Skip(reason);
+    }
+    let Some(five) = find_five_hour(q) else {
+        // 没有五小时窗口（按量计费）——自动模式无意义
+        return AutoEmpty::Skip("该供应商为按量计费，没有可点燃的五小时窗口".into());
+    };
+    // 刚点燃过，先不重复（防止额度接口短暂显示 0 时连续发）
+    if let Some(t) = last_fired_at {
+        if !auto_empty_min_interval_ok(t, now_ms) {
+            return AutoEmpty::Wait;
+        }
+    }
+    // 用量超过阈值 → 窗口在用，等着
+    if five.utilization > AUTO_EMPTY_MAX_USED_PCT {
+        return AutoEmpty::Wait;
+    }
+    // 窗口仍然活跃（重置时间在未来）→ 说明上一个窗口还没结束，不要发
+    //（此时发请求只会被算进旧窗口，不会开启新窗口）
+    if let Some(ts) = five.resets_at_ts {
+        if ts * 1000 > now_ms {
+            return AutoEmpty::Wait;
+        }
+    }
+    AutoEmpty::Fire
+}
+
+/// 自动点燃的最小间隔：两次之间至少 5 小时减去一点余量。
+///
+/// 一个五小时窗口天然是 5 小时，短时间内重复点燃没有意义（而且会消耗额度）。
+/// 留 5 分钟余量，避免本机与供应商时钟偏差导致的「差几秒没到期」。
+pub fn auto_empty_min_interval_ok(last_fired_at: i64, now_ms: i64) -> bool {
+    now_ms - last_fired_at >= crate::engine::WINDOW_MS - 5 * 60 * 1000
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -414,6 +489,101 @@ mod tests {
         assert!(matches!(
             check_lit(None, &after, 1_800_000_000_000),
             LitCheck::Confirmed(_)
+        ));
+    }
+
+    // ── 空窗自动点燃 ──
+
+    fn auto_two_tier(five_used: f64, five_reset: Option<i64>, weekly_used: f64) -> QuotaResult {
+        q_ok(vec![
+            tier("五小时窗口", five_used, five_reset),
+            tier("本周额度", weekly_used, None),
+        ])
+    }
+
+    #[test]
+    fn auto_fires_when_window_empty_and_inactive() {
+        let now = 1_800_000_000_000i64;
+        // 用量 0、无重置时间（窗口早已结束）→ 点燃
+        let q = auto_two_tier(0.0, None, 40.0);
+        assert_eq!(auto_empty_decision(&q, None, now), AutoEmpty::Fire);
+        // 用量 1%（网关整数回落）且重置时间已过 → 仍算空窗
+        let past = (now - 3600 * 1000) / 1000;
+        let q = auto_two_tier(1.0, Some(past), 40.0);
+        assert_eq!(auto_empty_decision(&q, None, now), AutoEmpty::Fire);
+    }
+
+    #[test]
+    fn auto_waits_when_window_in_use() {
+        let now = 1_800_000_000_000i64;
+        // 用量明显 > 0 → 窗口在用
+        assert_eq!(
+            auto_empty_decision(&auto_two_tier(25.0, None, 40.0), None, now),
+            AutoEmpty::Wait
+        );
+        // 用量 0 但重置时间在未来 → 旧窗口还活着，发了也白费
+        let future = (now + 3600 * 1000) / 1000;
+        assert_eq!(
+            auto_empty_decision(&auto_two_tier(0.0, Some(future), 40.0), None, now),
+            AutoEmpty::Wait
+        );
+    }
+
+    #[test]
+    fn auto_skips_when_upper_tier_exhausted() {
+        let now = 1_800_000_000_000i64;
+        // 周额度耗尽：点燃五小时窗口也用不上
+        match auto_empty_decision(&auto_two_tier(0.0, None, 100.0), None, now) {
+            AutoEmpty::Skip(msg) => assert!(msg.contains("本周额度"), "{msg}"),
+            other => panic!("应跳过，实际 {other:?}"),
+        }
+    }
+
+    #[test]
+    fn auto_respects_min_interval() {
+        let now = 1_800_000_000_000i64;
+        let q = auto_two_tier(0.0, None, 10.0);
+        // 刚点燃 1 分钟 → 等着，避免额度接口短暂显示 0 时连发
+        assert_eq!(
+            auto_empty_decision(&q, Some(now - 60 * 1000), now),
+            AutoEmpty::Wait
+        );
+        // 已过 5 小时 → 可以再点
+        assert_eq!(
+            auto_empty_decision(&q, Some(now - crate::engine::WINDOW_MS), now),
+            AutoEmpty::Fire
+        );
+    }
+
+    #[test]
+    fn auto_waits_without_quota_data() {
+        let now = 1_800_000_000_000i64;
+        // 查询失败：自动模式不动（完全依赖观测，不能瞎发）
+        let failed = QuotaResult {
+            ok: false,
+            error: Some("网络错误".into()),
+            ..Default::default()
+        };
+        assert_eq!(auto_empty_decision(&failed, None, now), AutoEmpty::Wait);
+        // 按量计费没有窗口 → 跳过
+        match auto_empty_decision(&q_ok(vec![]), None, now) {
+            AutoEmpty::Skip(msg) => assert!(msg.contains("按量计费"), "{msg}"),
+            other => panic!("应跳过，实际 {other:?}"),
+        }
+    }
+
+    #[test]
+    fn auto_min_interval_constant() {
+        let now = 1_800_000_000_000i64;
+        // 阈值是「5 小时 − 5 分钟」：差 1 秒仍不满足
+        let threshold = now - (crate::engine::WINDOW_MS - 5 * 60 * 1000);
+        assert!(!auto_empty_min_interval_ok(threshold + 1000, now));
+        // 正好到阈值 → 满足
+        assert!(auto_empty_min_interval_ok(threshold, now));
+        // 满 5 小时 → 满足
+        assert!(auto_empty_min_interval_ok(
+            now - crate::engine::WINDOW_MS,
+            now
         ));
     }
 }

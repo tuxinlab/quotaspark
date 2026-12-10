@@ -10,6 +10,11 @@ fn default_format() -> String {
     "anthropic".to_string()
 }
 
+/// 默认触发方式：沿用原有的「自定义时间」行为，旧配置不受影响。
+fn default_trigger_mode() -> String {
+    "schedule".to_string()
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ProviderConfig {
     #[serde(default)]
@@ -28,7 +33,14 @@ pub struct ProviderConfig {
     /// 定时激活总开关
     #[serde(default)]
     pub enabled: bool,
-    /// 每日定时激活时间，"HH:MM"
+    /// 触发方式：
+    /// - "schedule"（默认）：到 `times` 里配置的时刻主动发，把窗口挪到指定位置
+    /// - "auto_empty"：不等指定时刻，额度窗口一空出来就立刻点燃，别让窗口空着
+    ///   （借鉴 cc-switch 社区 PR #7351/#8420 的「重置后自动发」，但只对
+    ///   自有 API Key 的第三方供应商生效，不替官方订阅账号自动发请求）
+    #[serde(default = "default_trigger_mode")]
+    pub trigger_mode: String,
+    /// 每日定时激活时间，"HH:MM"（仅 trigger_mode = "schedule" 时使用）
     #[serde(default)]
     pub times: Vec<String>,
     /// 来源 cc-switch 的 provider id（同步去重用），手动添加为 None
