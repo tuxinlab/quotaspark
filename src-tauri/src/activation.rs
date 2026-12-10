@@ -282,6 +282,29 @@ pub fn auto_empty_decision(q: &QuotaResult, last_fired_at: Option<i64>, now_ms: 
     AutoEmpty::Fire
 }
 
+/// 自动点燃的查询节流：距上次点燃不足「5 小时 − 节流余量」时不查额度。
+///
+/// 五小时窗口何时空出来是确定的（上次激活 + 5h），中间时段没有任何变化的可能，
+/// 每 30 秒查一次只会白打供应商接口。留 15 分钟余量，盖住调度 tick 的粒度与
+/// 本机/供应商的时钟偏差——即最早在窗口到期前 15 分钟才开始观测。
+pub fn auto_empty_should_poll(last_fired_at: Option<i64>, now_ms: i64, has_snapshot: bool) -> bool {
+    const POLL_LEAD_MS: i64 = 15 * 60 * 1000;
+    match last_fired_at {
+        // 从未点燃过：没有「上次窗口」可等，立即开始观测
+        None => true,
+        Some(t) => {
+            // 窗口还没接近结束 → 不必查
+            if now_ms - t < crate::engine::WINDOW_MS - POLL_LEAD_MS {
+                return false;
+            }
+            // 已经在观测窗口内：有快照的情况下每 tick 都查没问题（窗口随时可能空）
+            // has_snapshot 目前只用于区分「首次观测」，保留参数便于将来细化频率
+            let _ = has_snapshot;
+            true
+        }
+    }
+}
+
 /// 自动点燃的最小间隔：两次之间至少 5 小时减去一点余量。
 ///
 /// 一个五小时窗口天然是 5 小时，短时间内重复点燃没有意义（而且会消耗额度）。
@@ -570,6 +593,33 @@ mod tests {
             AutoEmpty::Skip(msg) => assert!(msg.contains("按量计费"), "{msg}"),
             other => panic!("应跳过，实际 {other:?}"),
         }
+    }
+
+    #[test]
+    fn auto_poll_gating() {
+        let now = 1_800_000_000_000i64;
+        // 从未点燃过 → 立即观测
+        assert!(auto_empty_should_poll(None, now, false));
+        // 刚点燃 1 小时 → 不查（窗口还早）
+        assert!(!auto_empty_should_poll(Some(now - 3600 * 1000), now, false));
+        // 点燃 4 小时 → 仍不查（还没到到期前 15 分钟）
+        assert!(!auto_empty_should_poll(
+            Some(now - 4 * 3600 * 1000),
+            now,
+            true
+        ));
+        // 差 10 分钟到期 → 开始查
+        assert!(auto_empty_should_poll(
+            Some(now - (crate::engine::WINDOW_MS - 10 * 60 * 1000)),
+            now,
+            true
+        ));
+        // 已过期 → 继续查（等额度归零）
+        assert!(auto_empty_should_poll(
+            Some(now - crate::engine::WINDOW_MS),
+            now,
+            true
+        ));
     }
 
     #[test]

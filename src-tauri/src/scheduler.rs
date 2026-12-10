@@ -80,7 +80,12 @@ async fn run_tick(app: &AppHandle, shared: &Arc<Mutex<Inner>>) {
                     continue;
                 }
                 let last = config.last_activated.get(&p.id).copied();
-                // 最小间隔：刚点燃过就不必再查额度了（省一次网络请求）
+                // 查询节流：五小时窗口何时空出来是确定的（上次激活 + 5h），
+                // 中间每 30 秒查一次只是白打接口。只在到期前 15 分钟才开始观测。
+                if !crate::activation::auto_empty_should_poll(last, now_millis, false) {
+                    continue;
+                }
+                // 最小间隔：刚点燃过就不必再查（兜底，节流已覆盖大部分情况）
                 if let Some(t) = last {
                     if !crate::activation::auto_empty_min_interval_ok(t, now_millis) {
                         continue;
@@ -167,7 +172,35 @@ async fn run_tick(app: &AppHandle, shared: &Arc<Mutex<Inner>>) {
                     );
                 }
             }
-            activation::AutoEmpty::Wait => {}
+            activation::AutoEmpty::Wait => {
+                // 额度查询失败时明确记一条：否则自动模式会静默失效，
+                // 用户以为开着却什么都不发生（每个时段只报一次）
+                if !q.ok {
+                    let mut st = shared.lock().unwrap();
+                    if st.config.last_fired.get(&p.id).map(String::as_str) != Some(key.as_str()) {
+                        st.config
+                            .last_fired
+                            .insert(p.id.clone(), format!("{key}|pollfail"));
+                        let _ = st.config.save(&st.config_path);
+                        drop(st);
+                        log_and_emit(
+                            app,
+                            shared,
+                            crate::store::LogEntry {
+                                ts: now_ms(),
+                                provider_id: p.id.clone(),
+                                provider_name: p.name.clone(),
+                                kind: "activate".into(),
+                                ok: false,
+                                detail: format!(
+                                    "自动点燃无法判断窗口状态：额度查询失败（{}）。窗口空出来之前会持续重试",
+                                    q.error.as_deref().unwrap_or("未知原因")
+                                ),
+                            },
+                        );
+                    }
+                }
+            }
         }
     }
     for (p, delay, key) in due {
