@@ -385,12 +385,11 @@ button.danger-solid:hover:not(:disabled) {
 
 .cards {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(430px, 1fr));
+  /* 同一行卡片等高（stretch）：底部操作条对齐，扫视时不会被参差高度打断 */
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 430px), 1fr));
   gap: 12px;
   align-content: start;
-  /* 卡片按内容自然高度排布：不让矮卡被拉高后中间留一块空洞。
-     行与行之间的空档落在卡片外（背景），而不是卡片内。 */
-  align-items: start;
+  align-items: stretch;
   overflow-y: auto;
   flex: 1;
   min-height: 120px;
@@ -757,6 +756,48 @@ button.danger-solid:hover:not(:disabled) {
   padding-top: 12px;
 }
 
+/* 「设定激活」：触发方式下拉 + 一句说明 */
+.sched-label {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.sched-select {
+  font: inherit;
+  font-size: 12px;
+  color: var(--text);
+  background: var(--surface-2);
+  border: 1px solid var(--line-strong);
+  border-radius: 5px;
+  padding: 3px 6px;
+  cursor: pointer;
+}
+
+.sched-select:hover {
+  border-color: var(--accent);
+}
+
+.sched-select:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+/* 不可切换时退化成静态标签，视觉上与下拉同宽同高但不显得可点 */
+.sched-select.static {
+  cursor: help;
+  color: var(--faint);
+  border-style: dashed;
+}
+
+/* 说明文字：独占一行，避免和 chips 抢横向空间把时间挤成竖排 */
+.sched-desc {
+  flex: 0 0 100%;
+  color: var(--faint);
+  font-size: 11.5px;
+  line-height: 1.5;
+  margin-top: -2px;
+}
+
 .chips {
   display: flex;
   align-items: center;
@@ -911,7 +952,8 @@ button.danger-solid:hover:not(:disabled) {
   flex-direction: column;
   gap: 10px;
   border-top: 1px solid var(--line);
-  margin-top: 12px;
+  /* 同排卡片等高：底栏吸到卡片下缘，操作按钮横向对齐 */
+  margin-top: auto;
   padding-top: 12px;
 }
 
@@ -953,20 +995,78 @@ button.danger-solid:hover:not(:disabled) {
 
 /* ── 日志区 ──────────────────────────────────────────── */
 
+/* 底部固定面板：高度可拖动调整 / 双击复位，也可整体收起（状态存 localStorage） */
 .logs {
+  position: relative;
   background: var(--surface-2);
   border: 1px solid var(--line);
   border-radius: var(--r-card);
-  padding: 10px 14px 12px;
+  padding: 0 14px 10px;
   height: 176px;
+  min-height: 76px;
   display: flex;
   flex-direction: column;
   margin: 12px 0 16px;
   flex-shrink: 0;
+  overflow: hidden;
 }
 
-.logs h3 {
-  margin: 0 0 6px;
+.logs.collapsed {
+  height: auto;
+  min-height: 0;
+}
+
+/* 上缘拖动条：细横线提示可调，悬停时变强调色 */
+.logs-resizer {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 10px;
+  cursor: ns-resize;
+  z-index: 2;
+}
+
+.logs-resizer::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 3px;
+  width: 36px;
+  height: 3px;
+  margin-left: -18px;
+  border-radius: 2px;
+  background: var(--line-strong);
+  transition: background-color 0.15s ease, width 0.15s ease;
+}
+
+.logs-resizer:hover::after,
+.logs-resizer:focus-visible::after {
+  background: var(--accent);
+  width: 56px;
+}
+
+.logs-resizer:focus-visible {
+  outline: none;
+}
+
+/* 拖动中：全局保持 ns-resize 光标并禁掉文字选择 */
+body.resizing-v {
+  cursor: ns-resize;
+  user-select: none;
+}
+
+.logs-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 0 6px;
+  flex-shrink: 0;
+  user-select: none;
+}
+
+.logs-head h3 {
+  margin: 0;
   font-size: 11px;
   color: var(--faint);
   font-weight: 600;
@@ -974,10 +1074,37 @@ button.danger-solid:hover:not(:disabled) {
   text-transform: uppercase;
 }
 
+.logs-count {
+  color: var(--faint);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.logs-toggle {
+  margin-left: auto;
+  padding: 1px 9px;
+  font-size: 11.5px;
+  color: var(--muted);
+  background: transparent;
+  border-color: transparent;
+}
+
+.logs-toggle:hover:not(:disabled) {
+  color: var(--text);
+  background: var(--surface);
+  border-color: var(--line);
+}
+
+.logs.collapsed .log-list {
+  display: none;
+}
+
 .log-list {
   overflow-y: auto;
   display: flex;
   flex-direction: column;
+  flex: 1;
+  min-height: 0;
 }
 
 .log {

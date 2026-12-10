@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { api, type LogEntry, type ProviderCard, type ProviderConfig, type SyncReport, type QuotaTier } from "./api";
@@ -228,6 +228,126 @@ const TEMPLATES: { name: string; desc: string; times: string[] }[] = [
   },
 ];
 
+/* ── 活动日志面板：上缘拖动调高、双击复位、可收起 ───────── */
+
+const LOGS_H_KEY = "qs-logs-h";
+const LOGS_COLLAPSED_KEY = "qs-logs-collapsed";
+const LOGS_DEFAULT_H = 176;
+const LOGS_MIN_H = 76;
+
+/** 高度上限留出顶栏与卡片区：窗口再矮也要能看到供应商卡片 */
+function clampLogsHeight(h: number) {
+  const max = Math.max(LOGS_MIN_H, window.innerHeight - 260);
+  return Math.round(Math.min(max, Math.max(LOGS_MIN_H, h)));
+}
+
+function LogsPanel({ logs }: { logs: LogEntry[] }) {
+  const [height, setHeight] = useState(() => {
+    const saved = Number(localStorage.getItem(LOGS_H_KEY));
+    return clampLogsHeight(saved > 0 ? saved : LOGS_DEFAULT_H);
+  });
+  const [collapsed, setCollapsed] = useState(
+    () => localStorage.getItem(LOGS_COLLAPSED_KEY) === "1",
+  );
+  const heightRef = useRef(height);
+
+  const applyHeight = useCallback((h: number) => {
+    const v = clampLogsHeight(h);
+    heightRef.current = v;
+    setHeight(v);
+  }, []);
+  const persistHeight = () => localStorage.setItem(LOGS_H_KEY, String(heightRef.current));
+
+  // 窗口变矮时把日志高度收回到可视范围，避免把卡片区挤没
+  useEffect(() => {
+    const onResize = () => applyHeight(heightRef.current);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, [applyHeight]);
+
+  // 拖动上缘改高度。按下的位置与起始高度做基准，避免逐帧累积误差；
+  // 用 document 级监听而不是遮罩，卡片上的浮层同理（见 SchedRow）。
+  // 鼠标在窗口外松开时 WebView 不派发 mouseup，补 window blur 兜底收尾。
+  const startResize = (e: ReactMouseEvent) => {
+    e.preventDefault();
+    const startY = e.clientY;
+    const startH = heightRef.current;
+    const onMove = (ev: MouseEvent) => applyHeight(startH + (startY - ev.clientY));
+    const onUp = () => {
+      document.removeEventListener("mousemove", onMove);
+      document.removeEventListener("mouseup", onUp);
+      window.removeEventListener("blur", onUp);
+      document.body.classList.remove("resizing-v");
+      persistHeight();
+    };
+    document.addEventListener("mousemove", onMove);
+    document.addEventListener("mouseup", onUp);
+    window.addEventListener("blur", onUp);
+    document.body.classList.add("resizing-v");
+  };
+
+  const toggleCollapsed = () => {
+    setCollapsed((v) => {
+      const next = !v;
+      localStorage.setItem(LOGS_COLLAPSED_KEY, next ? "1" : "0");
+      return next;
+    });
+  };
+
+  return (
+    <section
+      className={"logs" + (collapsed ? " collapsed" : "")}
+      style={collapsed ? undefined : { height }}
+      data-testid="logs-panel"
+    >
+      {!collapsed && (
+        <div
+          className="logs-resizer"
+          data-testid="logs-resizer"
+          role="separator"
+          aria-orientation="horizontal"
+          tabIndex={0}
+          title="拖动调整日志高度，双击恢复默认"
+          onMouseDown={startResize}
+          onDoubleClick={() => {
+            applyHeight(LOGS_DEFAULT_H);
+            persistHeight();
+          }}
+          onKeyDown={(e) => {
+            if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
+            e.preventDefault();
+            applyHeight(heightRef.current + (e.key === "ArrowUp" ? 16 : -16));
+            persistHeight();
+          }}
+        />
+      )}
+      <div className="logs-head">
+        <h3>活动日志</h3>
+        <span className="logs-count">{logs.length} 条</span>
+        <button
+          className="logs-toggle"
+          data-testid="logs-toggle"
+          title={collapsed ? "展开日志" : "收起日志，给卡片腾出空间"}
+          onClick={toggleCollapsed}
+        >
+          {collapsed ? "展开" : "收起"}
+        </button>
+      </div>
+      <div className="log-list" data-testid="log-list">
+        {logs.map((l, i) => (
+          <div key={i} className={"log " + (l.ok ? "ok" : "fail")}>
+            <span className="log-time">{fmtTime(l.ts)}</span>
+            <span className="log-name">{l.provider_name || "-"}</span>
+            <span className="log-kind">{l.kind}</span>
+            <span className="log-detail">{l.detail}</span>
+          </div>
+        ))}
+        {!logs.length && <div className="log-empty">暂无日志</div>}
+      </div>
+    </section>
+  );
+}
+
 /* ── 卡片上的调度行：开关 + 时间 chips 就地编辑 + 模板菜单 ── */
 
 function SchedRow({ p, onChanged }: { p: ProviderCard; onChanged: () => void }) {
@@ -254,7 +374,17 @@ function SchedRow({ p, onChanged }: { p: ProviderCard; onChanged: () => void }) 
   }, [tplOpen, infoOpen]);
 
   const save = (times: string[], enabled?: boolean) =>
-    api.setSchedule(p.id, enabled ?? p.enabled, times).then(onChanged).catch(() => {});
+    api
+      .setSchedule(p.id, enabled ?? p.enabled, times, p.trigger_mode)
+      .then(onChanged)
+      .catch(() => {});
+
+  /** 切换触发方式：两种模式互斥，切换后保留各自的既有配置 */
+  const setMode = (mode: string) =>
+    api
+      .setSchedule(p.id, p.enabled, mode === "schedule" ? p.times : [], mode)
+      .then(onChanged)
+      .catch(() => {});
 
   const closeInput = () => {
     setAdding(false);
@@ -296,16 +426,48 @@ function SchedRow({ p, onChanged }: { p: ProviderCard; onChanged: () => void }) 
 
   return (
     <div className="sched" data-testid="sched-row">
-      <label className="switch" title="是否启用定时激活">
+      <label className="switch" title={p.enabled ? "已启用，点击暂停" : "未启用，点击开始"}>
         <input
           type="checkbox"
           checked={p.enabled}
           data-testid="sched-toggle"
           onChange={(e) => save(p.times, e.target.checked)}
         />
-        定时
+        {p.enabled ? "已启用" : "已暂停"}
       </label>
 
+      <span className="sched-label">设定激活</span>
+      {/* 只对有五小时窗口的供应商提供「自动」：按量计费只有余额数字，
+          没有窗口可点燃，给了选项也用不上 */}
+      {p.supports_auto_empty ? (
+        <select
+          className="sched-select"
+          data-testid="trigger-mode-select"
+          value={p.trigger_mode === "auto_empty" ? "auto_empty" : "schedule"}
+          onChange={(e) => setMode(e.target.value)}
+          title="选择何时点燃五小时窗口"
+        >
+          <option value="schedule">按时间</option>
+          <option value="auto_empty">自动</option>
+        </select>
+      ) : (
+        <span
+          className="sched-select static"
+          data-testid="auto-empty-unsupported"
+          title="该供应商按量计费，额度接口只返回余额金额，没有五小时窗口可点燃，只能用「按时间」"
+        >
+          按时间
+        </span>
+      )}
+
+      {/* 选中方式的说明：让用户不必猜「自动」到底做什么 */}
+      <span className="sched-desc" data-testid="trigger-mode-desc">
+        {p.trigger_mode === "auto_empty"
+          ? "窗口一空就自动点燃，不让额度闲着（需查得到额度；两次至少隔 5 小时）"
+          : "到点主动点燃，把窗口落到你需要的时间段（如 05:30 起，覆盖到 10:30 之后）"}
+      </span>
+
+      {p.trigger_mode !== "auto_empty" && (
       <div className="chips" data-testid="time-chips">
         {p.times.map((t, i) =>
           editIdx === i ? (
@@ -350,6 +512,7 @@ function SchedRow({ p, onChanged }: { p: ProviderCard; onChanged: () => void }) 
         )}
         {!p.times.length && !adding && <span className="chips-empty">未设置触发时间</span>}
       </div>
+      )}
 
       <div className="tpl-wrap" ref={tplRef}>
         <button
@@ -392,9 +555,17 @@ function SchedRow({ p, onChanged }: { p: ProviderCard; onChanged: () => void }) 
           <div className="tpl-menu info-pop" data-testid="sched-info-pop">
             <p className="info-title">调度说明</p>
             <ul className="info-list">
-              <li>到点后自动发送一条最小请求（max_tokens=1），成功即点燃该供应商的五小时窗口</li>
-              <li>五小时从点燃时刻滚动计算；时间点间隔设为 5 小时（如 05:30/10:30/15:30/20:30），窗口即可全天首尾相接</li>
-              <li>应用重启后 10 分钟内错过的时点会补发一次，去重保证不会重复发送</li>
+              <li>
+                <b>按时间（推荐）</b>：到点自动发一条最小请求（max_tokens=1），把五小时窗口挪到你
+                指定的位置。时间点间隔设 5 小时（如 05:30/10:30/15:30/20:30），窗口即可全天首尾相接
+              </li>
+              <li>
+                <b>空窗即点燃</b>：不按时刻，五小时窗口一空出来就自动点燃，不让额度空着。
+                需要能查到额度才会触发（查不到就不动），两次之间至少隔 5 小时；上层额度（周/月）
+                耗尽时会跳过。适合「有空就用」而非「按作息安排」
+              </li>
+              <li>按量计费的供应商（DeepSeek、StepFun、SiliconFlow、OpenRouter、Novita、小米余额）只有余额金额、没有五小时窗口，只能用「按时间」</li>
+              <li>应用重启后 10 分钟内错过的时点会补发一次，去重保证不会重复发送；请求超时等结果不明的不会重试（可能已记账）</li>
               <li>调度仅在应用运行时生效；默认已开启开机自启，重启后自动后台运行并补触发（顶栏可关闭）</li>
             </ul>
           </div>
@@ -748,20 +919,7 @@ export default function App() {
         )}
       </div>
 
-      <div className="logs">
-        <h3>活动日志</h3>
-        <div className="log-list" data-testid="log-list">
-          {logs.map((l, i) => (
-            <div key={i} className={"log " + (l.ok ? "ok" : "fail")}>
-              <span className="log-time">{fmtTime(l.ts)}</span>
-              <span className="log-name">{l.provider_name || "-"}</span>
-              <span className="log-kind">{l.kind}</span>
-              <span className="log-detail">{l.detail}</span>
-            </div>
-          ))}
-          {!logs.length && <div className="log-empty">暂无日志</div>}
-        </div>
-      </div>
+      <LogsPanel logs={logs} />
 
       {/* 删除确认（应用内弹窗，替代浏览器原生 confirm） */}
       {confirmDel && (

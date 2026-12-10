@@ -20,6 +20,16 @@ const zhipuCard = page => page.locator('[data-testid="provider-card"][data-name=
 // chips 定位必须限定在测试卡内——其它卡片（如用户自己的智谱）也有各自的定时 chips
 const testChips = page => testCard(page).locator('[data-testid="time-chips"] .chip');
 
+/** 读日志文本。日志面板可收起（localStorage 持久化），收起时先展开再读 */
+async function logText() {
+  const toggle = page.getByTestId("logs-toggle");
+  if ((await toggle.innerText()).includes("展开")) {
+    await toggle.click();
+    await page.waitForTimeout(150);
+  }
+  return page.getByTestId("log-list").innerText();
+}
+
 const results = [];
 let page;
 
@@ -110,13 +120,51 @@ await step("【主题】跟随系统→深→浅循环，data-theme 实际变化
     throw new Error("模式未恢复");
 });
 
+await step("【日志面板】上缘拖动调高 → 双击复位 → 收起/展开，状态持久化", async () => {
+  const panel = page.getByTestId("logs-panel");
+  const rz = page.getByTestId("logs-resizer");
+  const startH = (await panel.boundingBox()).height;
+  const box = await rz.boundingBox();
+  await page.mouse.move(box.x + box.width / 2, box.y + 4);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width / 2, box.y - 110, { steps: 10 });
+  await page.mouse.up();
+  await page.waitForTimeout(250);
+  const draggedH = (await panel.boundingBox()).height;
+  if (draggedH < startH + 60) throw new Error(`拖动未调高：${startH} → ${draggedH}`);
+  if ((await page.evaluate(() => localStorage.getItem("qs-logs-h"))) !== String(Math.round(draggedH)))
+    throw new Error("拖动后高度未持久化到 localStorage");
+
+  // 拖动后面板上移，拖动条也跟着上移：双击必须重新取位置
+  const moved = await rz.boundingBox();
+  await page.mouse.dblclick(moved.x + moved.width / 2, moved.y + 4);
+  await page.waitForTimeout(250);
+  const resetH = (await panel.boundingBox()).height;
+  if (Math.abs(resetH - 176) > 2) throw new Error(`双击未复位：${resetH}`);
+
+  await page.getByTestId("logs-toggle").click();
+  await page.waitForTimeout(200);
+  if (await page.getByTestId("log-list").isVisible()) throw new Error("收起后日志列表仍可见");
+  if ((await page.evaluate(() => localStorage.getItem("qs-logs-collapsed"))) !== "1")
+    throw new Error("收起状态未持久化");
+  const collapsedH = (await panel.boundingBox()).height;
+  await page.screenshot({ path: `${SHOT_DIR}/01b-logs-collapsed.png` });
+
+  await page.getByTestId("logs-toggle").click();
+  await page.waitForTimeout(200);
+  if (!(await page.getByTestId("log-list").isVisible())) throw new Error("展开后日志列表不可见");
+  if ((await panel.boundingBox()).height <= collapsedH) throw new Error("展开后高度未恢复");
+  if ((await page.evaluate(() => localStorage.getItem("qs-logs-collapsed"))) !== "0")
+    throw new Error("展开状态未持久化");
+});
+
 await step("【同步】同步 cc-switch 配置 → 成功提示 + sync 日志", async () => {
   await page.getByTestId("sync-btn").click();
   await page.getByTestId("notice").waitFor({ timeout: 8000 });
   const t = await page.getByTestId("notice").innerText();
   if (!t.includes("同步完成")) throw new Error(`提示不对：${t}`);
   await page.waitForTimeout(400);
-  if (!(await page.getByTestId("log-list").innerText()).includes("同步 cc-switch"))
+  if (!(await logText()).includes("同步 cc-switch"))
     throw new Error("日志缺 sync 记录");
 });
 
@@ -182,7 +230,7 @@ await step("【增】手动添加：团队版条件字段按需出现 + 保存 +
   await page.getByRole("button", { name: "保存" }).click();
   await testCard(page).waitFor({ timeout: 5000 });
   await page.waitForTimeout(400);
-  if (!(await page.getByTestId("log-list").innerText()).includes("已添加供应商"))
+  if (!(await logText()).includes("已添加供应商"))
     throw new Error("新增未写日志");
 });
 
@@ -396,7 +444,7 @@ await step("【激活·失败】假 Key 打真实端点 → 401 失败落到卡�
   const detail = await testCard(page).locator(".last.fail").innerText();
   if (!/40[13]/.test(detail)) throw new Error(`期望 401/403，实际：${detail}`);
   await page.waitForTimeout(400);
-  if (!(await page.getByTestId("log-list").innerText()).includes(TEST_NAME))
+  if (!(await logText()).includes(TEST_NAME))
     throw new Error("日志缺该供应商记录");
 });
 
@@ -474,12 +522,12 @@ await step("【删】应用内确认弹窗 → 确认删除 → 卡片消失 + �
   await page.getByTestId("confirm-ok").click();
   await page.waitForTimeout(600);
   if (await testCard(page).count()) throw new Error("卡片仍存在");
-  const logs = await page.getByTestId("log-list").innerText();
+  const logs = await logText();
   if (!logs.includes("已删除供应商")) throw new Error("删除未写审计日志");
 });
 
 await step("【日志】真实供应商的历史记录未被误伤", async () => {
-  const logs = await page.getByTestId("log-list").innerText();
+  const logs = await logText();
   if (!logs.includes("智谱")) throw new Error("智谱的历史日志丢失");
 });
 
