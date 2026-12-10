@@ -86,14 +86,41 @@ fn opencode_session_id(seed: &str) -> String {
     format!("qs-{}", &hex[..32])
 }
 
-/// 发送一次最小激活请求。HTTP 2xx 即视为窗口已激活。
-pub async fn activate(p: &ProviderConfig) -> Result<String, String> {
+/// 激活失败：附带三分结论，决定能否安全重试（借鉴 cc-switch PR #8420 的纪律）。
+///
+/// 超时或连接中断时请求可能已被上游受理并记账，此时重试会造成重复消耗，
+/// 所以这类归为 [`AttemptOutcome::Unknown`]，调用方不得自动重试。
+#[derive(Debug, Clone)]
+pub struct ActivateError {
+    pub detail: String,
+    pub outcome: crate::activation::AttemptOutcome,
+}
+
+impl ActivateError {
+    /// 本地即可判定的失败（缺 Key / 缺模型），肯定没发出去，可重试
+    fn local(detail: impl Into<String>) -> Self {
+        Self {
+            detail: detail.into(),
+            outcome: crate::activation::AttemptOutcome::Failed,
+        }
+    }
+}
+
+impl std::fmt::Display for ActivateError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.detail)
+    }
+}
+
+/// 发送一次最小激活请求。HTTP 2xx 即视为上游已受理（是否真的点亮窗口，
+/// 由 [`crate::activation::check_lit`] 事后重查额度确认）。
+pub async fn activate(p: &ProviderConfig) -> Result<String, ActivateError> {
     if p.api_key.trim().is_empty() {
-        return Err("未配置 API Key".into());
+        return Err(ActivateError::local("未配置 API Key"));
     }
     let model = strip_context_marker(&p.model);
     if model.is_empty() {
-        return Err("未配置模型名".into());
+        return Err(ActivateError::local("未配置模型名"));
     }
     let (url, body) = match p.format.as_str() {
         "openai" => (
@@ -140,7 +167,18 @@ pub async fn activate(p: &ProviderConfig) -> Result<String, String> {
     }
 
     let started = std::time::Instant::now();
-    let resp = req.send().await.map_err(net_err::describe)?;
+    let resp = match req.send().await {
+        Ok(r) => r,
+        Err(e) => {
+            // 三分法：连接没建立（DNS/被拦/拒连）肯定没记账，可重试；
+            // 超时与连接中断可能已受理，归为 Unknown，不自动重试
+            let outcome = crate::activation::classify_network_failure(&net_err::classify(&e));
+            return Err(ActivateError {
+                detail: net_err::describe(e),
+                outcome,
+            });
+        }
+    };
     let status = resp.status();
     let text = resp.text().await.unwrap_or_default();
     let ms = started.elapsed().as_millis();
@@ -148,10 +186,11 @@ pub async fn activate(p: &ProviderConfig) -> Result<String, String> {
     if status.is_success() {
         Ok(format!("HTTP {status}，耗时 {ms}ms，窗口已激活"))
     } else {
-        Err(format!(
-            "HTTP {status}，耗时 {ms}ms，响应：{}",
-            truncate(&text, 300)
-        ))
+        let outcome = crate::activation::classify_http_status(status.as_u16());
+        Err(ActivateError {
+            detail: format!("HTTP {status}，耗时 {ms}ms，响应：{}", truncate(&text, 300)),
+            outcome,
+        })
     }
 }
 

@@ -65,6 +65,13 @@ pub struct Config {
     /// 定时激活据此判断上一窗口（+5h）是否仍未过期，见 scheduler::scheduled_delay_ms
     #[serde(default)]
     pub last_activated: HashMap<String, i64>,
+    /// 供应商 id -> 最近一次「结果不确定」的触发去重键（与 last_fired 同格式）。
+    ///
+    /// 超时 / 连接中断时请求可能已被上游受理并记账，此时不能补发。记录该键后，
+    /// 即便应用在宽限窗口内重启，同一时刻也不会再补发一次（借鉴 cc-switch
+    /// PR #8420 的「Unknown 不重试」纪律）。
+    #[serde(default)]
+    pub uncertain_fired: HashMap<String, String>,
     /// 开机自启默认开启的一次性标记。缺失 = 尚未引导（旧配置/全新安装），
     /// 启动时会自动补开自启并写标记；标记存在后即以顶栏开关的注册状态为准。
     #[serde(default, skip_serializing_if = "Option::is_none")]

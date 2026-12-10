@@ -1,3 +1,4 @@
+mod activation;
 mod cc_sync;
 mod commands;
 mod engine;

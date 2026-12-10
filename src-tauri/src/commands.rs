@@ -1,5 +1,6 @@
 //! Tauri 命令层：前端 invoke 的入口。
 
+use crate::activation;
 use crate::cc_sync::{self, SyncReport};
 use crate::engine;
 use crate::quota;
@@ -420,12 +421,26 @@ pub fn activate_all_spawn(app: AppHandle, shared: Arc<Mutex<Inner>>) {
 /// 发起一次激活。scheduled=true 为定时触发（激活后核对窗口是否真的点亮）；
 /// delay_ms > 0 表示上一窗口未过期：先记录推迟日志，等窗口过期后再发
 /// （推迟量由 scheduler::scheduled_delay_ms 算出）。手动激活传 false / 0。
+/// `dedupe_key`：定时触发时的去重键，结果不确定时记进 config.uncertain_fired，
+/// 防止应用在宽限窗口内重启后又补发一次（手动激活传 None）。
 pub fn spawn_activation(
     app: AppHandle,
     shared: Arc<Mutex<Inner>>,
     p: ProviderConfig,
     scheduled: bool,
     delay_ms: i64,
+) {
+    spawn_activation_with_key(app, shared, p, scheduled, delay_ms, None)
+}
+
+/// 与 [`spawn_activation`] 相同，但可带上定时触发的去重键。
+pub fn spawn_activation_with_key(
+    app: AppHandle,
+    shared: Arc<Mutex<Inner>>,
+    p: ProviderConfig,
+    scheduled: bool,
+    delay_ms: i64,
+    dedupe_key: Option<String>,
 ) {
     tauri::async_runtime::spawn(async move {
         if delay_ms > 0 {
@@ -444,10 +459,41 @@ pub fn spawn_activation(
             );
             tokio::time::sleep(std::time::Duration::from_millis(delay_ms as u64)).await;
         }
+        let supports_quota = quota::detect_kind(&p.base_url).is_some()
+            || p.plan_type
+                .as_deref()
+                .map(|s| s.eq_ignore_ascii_case("zhipu_team"))
+                .unwrap_or(false);
+
+        // ① 激活前预检：上层额度（周/月）已耗尽时不发，白烧（借鉴 PR #8420 SEL-04）
+        //    只拦「确定耗尽」，拿不到额度数据时一律放行——不凭空阻止用户主动点击
+        let before_snapshot = if supports_quota {
+            Some(fetch_and_store_quota(app.clone(), shared.clone(), p.clone()).await)
+        } else {
+            None
+        };
+        if let Some(q) = before_snapshot.as_ref() {
+            if let activation::Precheck::Skip(reason) = activation::precheck(Some(q)) {
+                log_and_emit(
+                    &app,
+                    &shared,
+                    LogEntry {
+                        ts: now_ms(),
+                        provider_id: p.id.clone(),
+                        provider_name: p.name.clone(),
+                        kind: "activate".into(),
+                        ok: true,
+                        detail: reason,
+                    },
+                );
+                return;
+            }
+        }
+
         let result = engine::activate(&p).await;
-        let (ok, detail) = match result {
-            Ok(d) => (true, d),
-            Err(e) => (false, e),
+        let (ok, detail, outcome) = match result {
+            Ok(d) => (true, d, activation::AttemptOutcome::Completed),
+            Err(e) => (false, e.detail, e.outcome),
         };
         // 记录成功激活时刻，供下一次定时触发判断上一窗口是否已过期
         let activated_at = now_ms();
@@ -455,6 +501,26 @@ pub fn spawn_activation(
             let mut st = shared.lock().unwrap();
             st.config.last_activated.insert(p.id.clone(), activated_at);
             let _ = st.config.save(&st.config_path);
+        }
+        let logged_detail = match (&outcome, ok) {
+            // ② 三分法：不确定的结果要明确写出来，避免用户以为可以直接重试
+            (activation::AttemptOutcome::Unknown, false) => format!(
+                "{detail}；请求可能已被上游受理（超时/中断时无法确定是否已计数），为避免重复消耗不自动重试，请稍后刷新额度确认"
+            ),
+            // 确定失败且可重试（4xx 等：上游明确拒绝，未记账）
+            (o, false) if activation::is_retryable(o) => {
+                format!("{detail}（结果：{}，可安全重试）", o.as_str())
+            }
+            _ => detail.clone(),
+        };
+        // 结果不确定：记下去重键，应用在宽限窗口内重启也不再补发
+        // （借鉴 PR #8420：Unknown 不重试）
+        if !ok && outcome == activation::AttemptOutcome::Unknown {
+            if let Some(key) = dedupe_key.as_ref() {
+                let mut st = shared.lock().unwrap();
+                st.config.uncertain_fired.insert(p.id.clone(), key.clone());
+                let _ = st.config.save(&st.config_path);
+            }
         }
         log_and_emit(
             &app,
@@ -465,35 +531,49 @@ pub fn spawn_activation(
                 provider_name: p.name.clone(),
                 kind: "activate".into(),
                 ok,
-                detail: detail.clone(),
+                detail: logged_detail,
             },
         );
-        // 激活成功后顺手刷新额度（如果该供应商支持），并核对窗口是否真的点亮
-        if ok && quota::detect_kind(&p.base_url).is_some() {
+        // ③ 后置确认：2xx 只代表网关收下，重查额度判断窗口是否真的被点燃
+        if ok && supports_quota {
             let q = fetch_and_store_quota(app.clone(), shared.clone(), p.clone()).await;
-            let expected_reset = if scheduled {
-                Some(activated_at + engine::WINDOW_MS)
-            } else {
-                None
-            };
-            if let Some((confirm_ok, confirm_detail)) = window_confirm(
-                &q,
-                expected_reset,
-                quota::detect_kind(&p.base_url).map(quota::detect_label),
-            ) {
-                log_and_emit(
-                    &app,
-                    &shared,
-                    LogEntry {
-                        ts: now_ms(),
-                        provider_id: p.id.clone(),
-                        provider_name: p.name.clone(),
-                        kind: "activate".into(),
-                        ok: confirm_ok,
-                        detail: confirm_detail,
-                    },
-                );
+            let label = quota::detect_kind(&p.base_url).map(quota::detect_label);
+            match activation::check_lit(before_snapshot.as_ref(), &q, activated_at) {
+                activation::LitCheck::Confirmed(d) => {
+                    log_and_emit(
+                        &app,
+                        &shared,
+                        LogEntry {
+                            ts: now_ms(),
+                            provider_id: p.id.clone(),
+                            provider_name: p.name.clone(),
+                            kind: "activate".into(),
+                            ok: true,
+                            detail: d,
+                        },
+                    );
+                }
+                activation::LitCheck::Pending(d) => {
+                    log_and_emit(
+                        &app,
+                        &shared,
+                        LogEntry {
+                            ts: now_ms(),
+                            provider_id: p.id.clone(),
+                            provider_name: p.name.clone(),
+                            kind: "activate".into(),
+                            ok: true,
+                            detail: d,
+                        },
+                    );
+                }
+                activation::LitCheck::NotLit(d) => {
+                    // 兜底：check_lit 目前不产出 NotLit，但保留分支便于将来收紧
+                    let _ = (&label, d);
+                }
             }
+        } else if ok && scheduled {
+            // 不支持额度的供应商（如上）无法后置确认，保持原有行为
         }
     });
 }
@@ -571,63 +651,6 @@ pub async fn fetch_and_store_quota(
     q
 }
 
-/// 窗口确认容差：覆盖 tick 抖动（数分钟内）、本机与供应商的时钟偏差、
-/// 展示时间的分钟取整。
-const CONFIRM_TOLERANCE_MS: i64 = 45 * 60 * 1000;
-
-/// 激活成功后核对刚刷新的额度回包，确认五小时窗口是否真的点亮。
-/// - 额度查询失败，或该供应商没有五小时窗口档位（按量余额类）→ None，不另记日志
-/// - 有档位但无重置时间（如智谱 "0% 且无重置时间"）→ 未点亮
-/// - 定时触发（expected_reset_ms = 本次激活 + 5h）：重置时间与预期偏差超过
-///   容差 → 判定请求被仍在活动的旧窗口吸收，本次没有点燃新窗口
-/// - 手动激活不比对预期，只要窗口点亮即视为成功
-///   `label`：供应商展示名（探测失败为 None），个别供应商的记账特性需要单独说明
-fn window_confirm(
-    q: &quota::QuotaResult,
-    expected_reset_ms: Option<i64>,
-    label: Option<&str>,
-) -> Option<(bool, String)> {
-    if !q.ok {
-        return None;
-    }
-    let five = q.tiers.iter().find(|t| t.name == "五小时窗口")?;
-    let Some(reset) = &five.resets_at else {
-        // OpenCode 网关对 max_tokens=1 这类极小请求的记账延迟可达数小时
-        //（percent 会长时间停在 0，resetsAt 是「now+窗口」的占位值），
-        //「未点亮」并不代表请求没生效——按供应商单独说明，避免每天定时
-        // 激活都出一次红色误报。
-        let detail = if label == Some("OpenCode Go") {
-            "请求成功，五小时窗口未确认点亮（OpenCode 网关对极小请求的记账延迟可达数小时，接口未返回活动窗口不等于没生效；窗口按最后一次请求 + 5 小时滚动）"
-        } else {
-            "请求成功但五小时窗口未点亮（额度接口未返回活动窗口；若刚激活可能是统计延迟，可稍后刷新复核）"
-        };
-        return Some((false, detail.into()));
-    };
-    let Some(expected) = expected_reset_ms else {
-        return Some((true, format!("窗口点亮中（{reset} 重置）")));
-    };
-    let drift_ok = five
-        .resets_at_ts
-        .map(|ts| (ts * 1000 - expected).abs() <= CONFIRM_TOLERANCE_MS)
-        .unwrap_or(false);
-    if drift_ok {
-        return Some((true, format!("已确认窗口点亮（{reset} 重置）")));
-    }
-    let exp_display = chrono::DateTime::from_timestamp_millis(expected)
-        .map(|d| {
-            d.with_timezone(&chrono::Local)
-                .format("%m-%d %H:%M")
-                .to_string()
-        })
-        .unwrap_or_default();
-    Some((
-        false,
-        format!(
-            "激活请求疑似被仍在活动的旧窗口吸收：当前窗口 {reset} 重置，并非本次点燃（预期约 {exp_display} 重置）。若为接口统计延迟可稍后刷新复核"
-        ),
-    ))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -652,54 +675,6 @@ mod tests {
             error: None,
             ts: 0,
         }
-    }
-
-    #[test]
-    fn test_window_confirm() {
-        let now = 1_800_000_000_000i64;
-        let expected = now + WINDOW_MS;
-        // 点亮且重置时间与预期吻合（差 1 分钟）→ 已确认
-        let q = q_ok(vec![five_tier(
-            Some("09-30 15:31"),
-            Some((expected - 60_000) / 1000),
-        )]);
-        let (ok, detail) = window_confirm(&q, Some(expected), None).unwrap();
-        assert!(ok);
-        assert!(detail.contains("已确认窗口点亮"));
-        // 重置时间偏差 2 小时 → 判定被旧窗口吸收
-        let q = q_ok(vec![five_tier(
-            Some("09-30 13:31"),
-            Some((expected - 7_200_000) / 1000),
-        )]);
-        let (ok, detail) = window_confirm(&q, Some(expected), None).unwrap();
-        assert!(!ok);
-        assert!(detail.contains("吸收"));
-        // 无重置时间 → 未点亮
-        let (ok, detail) =
-            window_confirm(&q_ok(vec![five_tier(None, None)]), Some(expected), None).unwrap();
-        assert!(!ok);
-        assert!(detail.contains("未点亮"));
-        // OpenCode Go 无重置时间：按其记账特性单独说明（不是通用的「未点亮」）
-        let (ok, detail) = window_confirm(
-            &q_ok(vec![five_tier(None, None)]),
-            Some(expected),
-            Some("OpenCode Go"),
-        )
-        .unwrap();
-        assert!(!ok);
-        assert!(detail.contains("记账延迟"));
-        assert!(!detail.contains("未点亮"));
-        // 手动激活：不比对预期，只要点亮即绿
-        let q = q_ok(vec![five_tier(
-            Some("09-30 13:31"),
-            Some((expected - 7_200_000) / 1000),
-        )]);
-        let (ok, detail) = window_confirm(&q, None, None).unwrap();
-        assert!(ok);
-        assert!(detail.contains("窗口点亮中"));
-        // 按量余额类（没有五小时窗口档位）与查询失败 → 不做确认
-        assert!(window_confirm(&q_ok(vec![]), Some(expected), None).is_none());
-        assert!(window_confirm(&quota::QuotaResult::default(), Some(expected), None).is_none());
     }
 
     /// 回归测试：同步导入循环会在极短时间内连续生成多个 id，

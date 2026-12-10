@@ -49,7 +49,7 @@ async fn run_tick(app: &AppHandle, shared: &Arc<Mutex<Inner>>) {
     let now_secs = now.hour() as i64 * 3600 + now.minute() as i64 * 60 + now.second() as i64;
     let now_millis = now_ms();
 
-    let mut due: Vec<(ProviderConfig, i64)> = Vec::new();
+    let mut due: Vec<(ProviderConfig, i64, String)> = Vec::new();
     let fired;
     {
         let mut st = shared.lock().unwrap();
@@ -73,14 +73,19 @@ async fn run_tick(app: &AppHandle, shared: &Arc<Mutex<Inner>>) {
                 if config.last_fired.get(&p.id).map(String::as_str) == Some(key.as_str()) {
                     continue;
                 }
-                config.last_fired.insert(p.id.clone(), key);
+                // 上次这个时刻的结果不确定（超时/中断）：请求可能已受理并记账，
+                // 应用在宽限窗口内重启也不补发（借鉴 cc-switch PR #8420 的纪律）
+                if config.uncertain_fired.get(&p.id).map(String::as_str) == Some(key.as_str()) {
+                    continue;
+                }
+                config.last_fired.insert(p.id.clone(), key.clone());
                 let target_ms = now_millis - diff * 1000;
                 let delay = scheduled_delay_ms(
                     config.last_activated.get(&p.id).copied(),
                     now_millis,
                     target_ms,
                 );
-                due.push((p.clone(), delay));
+                due.push((p.clone(), delay, key));
                 break; // 一个供应商一个 tick 只触发一次
             }
         }
@@ -90,8 +95,8 @@ async fn run_tick(app: &AppHandle, shared: &Arc<Mutex<Inner>>) {
         let st = shared.lock().unwrap();
         let _ = st.config.save(&st.config_path);
     }
-    for (p, delay) in due {
-        commands::spawn_activation(app.clone(), shared.clone(), p, true, delay);
+    for (p, delay, key) in due {
+        commands::spawn_activation_with_key(app.clone(), shared.clone(), p, true, delay, Some(key));
     }
 }
 
@@ -107,6 +112,28 @@ mod tests {
         assert!(NaiveTime::parse_from_str("5:30", "%H:%M").is_ok());
         assert!(NaiveTime::parse_from_str("25:00", "%H:%M").is_err());
         assert!(NaiveTime::parse_from_str("abc", "%H:%M").is_err());
+    }
+
+    /// 触发跳过判定：定时触发要同时避开「已触发」与「结果不确定」两种键。
+    fn should_fire(fired: Option<&str>, uncertain: Option<&str>, key: &str) -> bool {
+        fired != Some(key) && uncertain != Some(key)
+    }
+
+    #[test]
+    fn test_uncertain_key_blocks_refire() {
+        let key = "p_1|2026-12-10|05:30";
+        // 全新：可以发
+        assert!(should_fire(None, None, key));
+        // 已成功触发过：不再发
+        assert!(!should_fire(Some(key), None, key));
+        // 上次结果不确定（超时）：重启后也不补发，避免重复消耗
+        assert!(!should_fire(None, Some(key), key));
+        // 其它时刻的旧键不影响本次
+        assert!(should_fire(
+            Some("p_1|2026-12-09|05:30"),
+            Some("p_1|2026-12-09|10:30"),
+            key
+        ));
     }
 
     #[test]
