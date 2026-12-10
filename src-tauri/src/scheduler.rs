@@ -70,6 +70,10 @@ async fn run_tick(app: &AppHandle, shared: &Arc<Mutex<Inner>>) {
                 continue;
             }
             if p.trigger_mode == "auto_empty" {
+                // 不支持自动模式的供应商（按量计费）不查额度：省一次请求
+                if !crate::quota::supports_auto_empty(&p.base_url, p.plan_type.as_deref()) {
+                    continue;
+                }
                 // 每个时段最多查一次额度；这里只记录候选，判定在锁外做
                 //（Mutex 不可跨 await：先把数据拷出来）
                 let key = format!("{}|{}|auto", p.id, today);

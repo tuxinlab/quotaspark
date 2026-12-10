@@ -54,6 +54,8 @@ export type ProviderCard = ProviderConfig & {
   last: LogEntry | null;
   /** 是否支持自动查额度（后端按域名/智谱团队标识判定） */
   supports_quota: boolean;
+  /** 是否支持「空窗即点燃」：需额度接口返回五小时窗口档（按量计费类为 false） */
+  supports_auto_empty: boolean;
 };
 
 export interface SyncReport {

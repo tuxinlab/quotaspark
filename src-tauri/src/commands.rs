@@ -26,6 +26,9 @@ pub struct ProviderCard {
     pub last: Option<LogEntry>,
     /// 是否支持自动查额度（前端据此禁用查额度入口，避免点了必报错）
     pub supports_quota: bool,
+    /// 是否支持「空窗即点燃」：需额度接口返回五小时窗口档。
+    /// 按量计费（只有余额数字）的供应商为 false，前端据此隐藏该选项
+    pub supports_auto_empty: bool,
 }
 
 /// 进程内单调递增序号：同一次同步导入会在极短时间内连续生成多个 id，
@@ -55,7 +58,10 @@ pub fn get_providers(state: tauri::State<AppState>) -> Vec<ProviderCard> {
                     .as_deref()
                     .map(|s| s.eq_ignore_ascii_case("zhipu_team"))
                     .unwrap_or(false);
+            let supports_auto_empty =
+                quota::supports_auto_empty(&p.base_url, p.plan_type.as_deref());
             ProviderCard {
+                supports_auto_empty,
                 quota: st.quota.get(&p.id).cloned(),
                 last: st
                     .logs

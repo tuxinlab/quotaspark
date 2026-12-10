@@ -187,6 +187,47 @@ pub fn detect_kind(base_url: &str) -> Option<Kind> {
     }
 }
 
+/// 该供应商的额度接口是否会返回「五小时窗口」档。
+///
+/// 决定「空窗即点燃」是否可用：自动模式要靠这个档判断窗口空没空。
+/// 按量计费的供应商（DeepSeek/StepFun/SiliconFlow/OpenRouter/Novita/小米余额）
+/// 只有余额数字，没有窗口概念，自动模式对它们没有意义。
+pub fn has_five_hour_window(kind: Kind) -> bool {
+    match kind {
+        Kind::Kimi
+        | Kind::Zhipu
+        | Kind::MiniMaxCn
+        | Kind::MiniMaxEn
+        | Kind::ZenMux
+        | Kind::OpencodeGo
+        | Kind::CommandCode
+        | Kind::Volcengine
+        | Kind::MimoTokenPlan
+        | Kind::OllamaCloud => true,
+        // 按量余额类：只有金额，没有窗口
+        Kind::DeepSeek
+        | Kind::StepFun
+        | Kind::SiliconFlowCn
+        | Kind::SiliconFlowEn
+        | Kind::OpenRouter
+        | Kind::Novita
+        | Kind::Mimo => false,
+    }
+}
+
+/// 某个 base_url（或显式团队版标识）能否用「空窗即点燃」。
+pub fn supports_auto_empty(base_url: &str, plan_type: Option<&str>) -> bool {
+    if plan_type
+        .map(|s| s.eq_ignore_ascii_case("zhipu_team"))
+        .unwrap_or(false)
+    {
+        return true; // 智谱团队版同样有五小时窗口
+    }
+    detect_kind(base_url)
+        .map(has_five_hour_window)
+        .unwrap_or(false)
+}
+
 pub fn detect_label(kind: Kind) -> &'static str {
     match kind {
         Kind::Kimi => "Kimi For Coding",
@@ -2773,6 +2814,60 @@ mod tests {
     }
 
     #[test]
+    #[test]
+    fn test_supports_auto_empty() {
+        use Kind::*;
+        // 有窗口的：自动模式可用
+        for k in [
+            Kimi,
+            Zhipu,
+            MiniMaxCn,
+            MiniMaxEn,
+            ZenMux,
+            OpencodeGo,
+            CommandCode,
+            Volcengine,
+            MimoTokenPlan,
+            OllamaCloud,
+        ] {
+            assert!(has_five_hour_window(k), "{k:?} 应有五小时窗口");
+        }
+        // 按量余额类：只有金额，自动模式无意义
+        for k in [
+            DeepSeek,
+            StepFun,
+            SiliconFlowCn,
+            SiliconFlowEn,
+            OpenRouter,
+            Novita,
+            Mimo,
+        ] {
+            assert!(!has_five_hour_window(k), "{k:?} 不应有窗口");
+        }
+        // 按 base_url 判定
+        assert!(supports_auto_empty("https://api.kimi.com/coding", None));
+        assert!(supports_auto_empty(
+            "https://open.bigmodel.cn/api/anthropic",
+            None
+        ));
+        // 智谱团队版显式标识
+        assert!(supports_auto_empty(
+            "https://open.bigmodel.cn/api/anthropic",
+            Some("zhipu_team")
+        ));
+        assert!(supports_auto_empty(
+            "https://ark.cn-beijing.volces.com/api/plan",
+            None
+        ));
+        // 按量与未识别：不可用
+        assert!(!supports_auto_empty(
+            "https://api.deepseek.com/anthropic",
+            None
+        ));
+        assert!(!supports_auto_empty("https://openrouter.ai/api/v1", None));
+        assert!(!supports_auto_empty("https://unknown.example.com/v1", None));
+    }
+
     fn test_detect_ollama_cloud() {
         use Kind::*;
         for url in [
