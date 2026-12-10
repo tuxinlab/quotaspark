@@ -604,10 +604,12 @@ button.danger-solid:hover:not(:disabled) {
 }
 
 .bar {
+  position: relative;
   height: 5px;
   background: var(--track);
   border-radius: 3px;
-  overflow: hidden;
+  /* 基准刻度要能探出条外一点，不能裁掉 */
+  overflow: visible;
   margin-top: 6px;
 }
 
@@ -627,6 +629,60 @@ button.danger-solid:hover:not(:disabled) {
   font-size: 11.5px;
   margin-top: 5px;
   font-variant-numeric: tabular-nums;
+}
+
+/* 时间基准刻度（「闸刀」）：按时间算，用量该走到哪。右侧 = 消耗偏快 */
+.bar-marker {
+  position: absolute;
+  top: -2px;
+  bottom: -2px;
+  width: 2px;
+  margin-left: -1px;
+  background: var(--text);
+  border-radius: 1px;
+  opacity: 0.75;
+  /* 刻度是参照物，不挡进度条的视觉重心 */
+  pointer-events: none;
+}
+
+/* 节奏徽标：宽裕=绿、正常=次要、偏快=强调、极快=告警 */
+.pace-badge {
+  font-size: 10.5px;
+  line-height: 1;
+  padding: 2px 5px;
+  border-radius: 3px;
+  border: 1px solid transparent;
+  letter-spacing: 0.02em;
+}
+
+.pace-badge.behind {
+  color: var(--ok);
+  border-color: color-mix(in srgb, var(--ok) 45%, transparent);
+  background: color-mix(in srgb, var(--ok) 12%, transparent);
+}
+
+.pace-badge.on_pace {
+  color: var(--faint);
+  border-color: var(--line);
+}
+
+.pace-badge.ahead {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 50%, transparent);
+  background: var(--accent-soft);
+}
+
+.pace-badge.fast {
+  color: var(--fail);
+  border-color: color-mix(in srgb, var(--fail) 55%, transparent);
+  background: color-mix(in srgb, var(--fail) 14%, transparent);
+}
+
+/* 头部右侧：徽标与百分比并排，基线对齐 */
+.tier-head-right {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
 }
 
 .quota-ts {

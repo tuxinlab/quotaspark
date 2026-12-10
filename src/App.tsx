@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { api, type LogEntry, type ProviderCard, type ProviderConfig, type SyncReport, type QuotaTier } from "./api";
+import { computeQuotaPace, paceHint, paceLabel } from "./pace";
 import ProviderForm, { QUOTA_SUPPORTED_HINT } from "./ProviderForm";
 import UpdateButton from "./UpdateButton";
 import "./App.css";
@@ -32,12 +33,14 @@ function fmtRemaining(sec: number): string | null {
   return "不到1分钟";
 }
 
-function TierBar({ tier }: { tier: QuotaTier }) {
+function TierBar({ tier, queriedAt }: { tier: QuotaTier; queriedAt?: number }) {
   useMinuteTicker(tier.resets_at_ts != null);
   const pct = Math.min(100, Math.max(0, tier.utilization));
   const hot = pct >= 90;
   const remaining =
     tier.resets_at_ts != null ? fmtRemaining(tier.resets_at_ts - Date.now() / 1000) : null;
+  // 时间基准刻度：用量烧得比时间快还是慢，一眼可见（已过时间算到查询时刻，旧快照不漂移）
+  const pace = computeQuotaPace(tier, { queriedAt });
   const sub = [
     tier.resets_at ? `${tier.resets_at} 重置` : "",
     remaining ? `剩余${remaining}` : "",
@@ -49,10 +52,24 @@ function TierBar({ tier }: { tier: QuotaTier }) {
     <div className="tier">
       <div className="tier-head">
         <span>{tier.name}</span>
-        <span className={hot ? "pct hot" : "pct"}>{tier.utilization.toFixed(0)}%</span>
+        <span className="tier-head-right">
+          {pace && (
+            <span className={`pace-badge ${pace.status}`} title={paceHint(pace)}>
+              {paceLabel(pace.status)}
+            </span>
+          )}
+          <span className={hot ? "pct hot" : "pct"}>{tier.utilization.toFixed(0)}%</span>
+        </span>
       </div>
       <div className="bar">
         <div className={hot ? "bar-fill hot" : "bar-fill"} style={{ width: `${pct}%` }} />
+        {pace && (
+          <div
+            className="bar-marker"
+            style={{ left: `${Math.min(100, Math.max(0, pace.markerPercent))}%` }}
+            title={paceHint(pace)}
+          />
+        )}
       </div>
       {sub && <div className="tier-reset">{sub}</div>}
     </div>
@@ -648,7 +665,7 @@ export default function App() {
               ) : p.quota?.ok ? (
                 <>
                   {p.quota.tiers.map((t, i) => (
-                    <TierBar key={i} tier={t} />
+                    <TierBar key={i} tier={t} queriedAt={p.quota?.ts} />
                   ))}
                   {p.quota.balance_text && <div className="balance">{p.quota.balance_text}</div>}
                   <div className="quota-ts">
