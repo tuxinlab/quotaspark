@@ -803,6 +803,11 @@ button.danger-solid:hover:not(:disabled) {
   margin-left: 2px;
 }
 
+/* 自动模式的状态行：填满原本空掉的区域，给出有用信息而不是留白 */
+.sched-desc.auto-status {
+  color: var(--muted);
+}
+
 /* 说明文字：独占一行，避免和 chips 抢横向空间把时间挤成竖排 */
 .sched-desc {
   flex: 0 0 100%;

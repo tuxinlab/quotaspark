@@ -547,6 +547,14 @@ function SchedRow({ p, onChanged }: { p: ProviderCard; onChanged: () => void }) 
       </div>
       )}
 
+      {p.trigger_mode === "auto_empty" && (
+        <span className="sched-desc auto-status" data-testid="auto-status">
+          {p.last?.ok
+            ? `上次点燃 ${fmtTime(p.last.ts)}，最早 ${fmtTime(p.last.ts + 5 * 3600 * 1000)} 起可再次触发`
+            : "还没有成功点燃记录，窗口一空就会自动发一次请求"}
+        </span>
+      )}
+
       <div className="info-wrap" ref={infoRef}>
         <button
           className="info-btn"
