@@ -789,6 +789,20 @@ button.danger-solid:hover:not(:disabled) {
   border-style: dashed;
 }
 
+/* 说明浮层：当前模式高亮，次要条目淡出 */
+.info-list li.current {
+  color: var(--text);
+}
+
+.info-list li.muted {
+  color: var(--faint);
+}
+
+.info-note {
+  color: var(--accent);
+  margin-left: 2px;
+}
+
 /* 说明文字：独占一行，避免和 chips 抢横向空间把时间挤成竖排 */
 .sched-desc {
   flex: 0 0 100%;
@@ -1341,10 +1355,17 @@ body.resizing-v {
 }
 
 .info-pop {
-  min-width: 300px;
-  max-width: 340px;
+  /* 两个模式的对照说明较长，太窄会挤成很多行、读起来累 */
+  width: 340px;
+  /* 卡片贴右缘时 right:0 会把浮层推到屏幕外：改用左对齐展开，
+     并以视口为上限，窄窗口下自动收窄而不是溢出 */
+  right: auto;
+  left: 0;
+  max-width: min(460px, calc(100vw - 32px));
   padding: 13px 15px;
   cursor: default;
+  /* 长句按词换行，避免溢出容器 */
+  overflow-wrap: anywhere;
 }
 
 .info-title {
@@ -1357,6 +1378,8 @@ body.resizing-v {
   margin: 0;
   padding-left: 16px;
   display: flex;
+  flex-direction: column;
+  gap: 7px;
   flex-direction: column;
   gap: 6px;
 }

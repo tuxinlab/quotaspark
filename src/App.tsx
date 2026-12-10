@@ -510,14 +510,18 @@ function SchedRow({ p, onChanged }: { p: ProviderCard; onChanged: () => void }) 
             ＋
           </button>
         )}
-        {!p.times.length && !adding && <span className="chips-empty">未设置触发时间</span>}
+        {!p.times.length && !adding && (
+          <span className="chips-empty">点 ＋ 添加触发时间</span>
+        )}
       </div>
       )}
 
+      {/* 模板 = 批量套用一组时间点，自动模式下没有时间可套，不显示 */}
+      {p.trigger_mode !== "auto_empty" && (
       <div className="tpl-wrap" ref={tplRef}>
         <button
           className="tpl-btn"
-          title="套用调度模板"
+          title="套用一组预设触发时间"
           data-testid="tpl-btn"
           onClick={() => setTplOpen(v => !v)}
         >
@@ -541,6 +545,7 @@ function SchedRow({ p, onChanged }: { p: ProviderCard; onChanged: () => void }) 
           </div>
         )}
       </div>
+      )}
 
       <div className="info-wrap" ref={infoRef}>
         <button
@@ -553,20 +558,23 @@ function SchedRow({ p, onChanged }: { p: ProviderCard; onChanged: () => void }) 
         </button>
         {infoOpen && (
           <div className="tpl-menu info-pop" data-testid="sched-info-pop">
-            <p className="info-title">调度说明</p>
+            <p className="info-title">激活方式说明</p>
             <ul className="info-list">
-              <li>
-                <b>按时间（推荐）</b>：到点自动发一条最小请求（max_tokens=1），把五小时窗口挪到你
-                指定的位置。时间点间隔设 5 小时（如 05:30/10:30/15:30/20:30），窗口即可全天首尾相接
+              <li className={p.trigger_mode === "auto_empty" ? "" : "current"}>
+                <b>按时间{ p.trigger_mode === "auto_empty" ? "" : "（当前）"}</b>
+                ——到点主动发一条最小请求（max_tokens=1），把五小时窗口挪到你要的位置。
+                时间点间隔设 5 小时（如 05:30/10:30/15:30/20:30），窗口即可全天首尾相接。
+                <span className="info-note">适合按作息安排</span>
               </li>
-              <li>
-                <b>空窗即点燃</b>：不按时刻，五小时窗口一空出来就自动点燃，不让额度空着。
-                需要能查到额度才会触发（查不到就不动），两次之间至少隔 5 小时；上层额度（周/月）
-                耗尽时会跳过。适合「有空就用」而非「按作息安排」
+              <li className={p.trigger_mode === "auto_empty" ? "current" : ""}>
+                <b>自动{ p.trigger_mode === "auto_empty" ? "（当前）" : ""}</b>
+                ——窗口一空出来就点燃，不让额度闲着。需能查到额度才触发（查不到就不动），
+                两次至少隔 5 小时，上层额度（周/月）耗尽会跳过。
+                <span className="info-note">适合有空就用</span>
               </li>
-              <li>按量计费的供应商（DeepSeek、StepFun、SiliconFlow、OpenRouter、Novita、小米余额）只有余额金额、没有五小时窗口，只能用「按时间」</li>
-              <li>应用重启后 10 分钟内错过的时点会补发一次，去重保证不会重复发送；请求超时等结果不明的不会重试（可能已记账）</li>
-              <li>调度仅在应用运行时生效；默认已开启开机自启，重启后自动后台运行并补触发（顶栏可关闭）</li>
+              <li className="muted">按量计费的供应商（DeepSeek、StepFun、SiliconFlow、OpenRouter、Novita、小米余额）只有余额金额、没有五小时窗口，只能用「按时间」</li>
+              <li className="muted">应用重启后 10 分钟内错过的时点会补发一次，去重保证不重复发送；请求超时等结果不明的不会重试（可能已记账）</li>
+              <li className="muted">激活仅在应用运行时生效；默认已开启开机自启，重启后自动后台运行并补触发（顶栏可关闭）</li>
             </ul>
           </div>
         )}
