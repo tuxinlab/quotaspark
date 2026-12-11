@@ -246,8 +246,10 @@ function LogsPanel({ logs }: { logs: LogEntry[] }) {
     const saved = Number(localStorage.getItem(LOGS_H_KEY));
     return clampLogsHeight(saved > 0 ? saved : LOGS_DEFAULT_H);
   });
+  // 活动日志默认收起：主界面以供应商卡片为主，日志是有需要才展开的辅助信息。
+  // 只在用户明确展开过之后才记住状态（存 "0"），没存过一律视为收起。
   const [collapsed, setCollapsed] = useState(
-    () => localStorage.getItem(LOGS_COLLAPSED_KEY) === "1",
+    () => localStorage.getItem(LOGS_COLLAPSED_KEY) !== "0",
   );
   const heightRef = useRef(height);
 

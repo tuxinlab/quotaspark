@@ -123,6 +123,12 @@ await step("【主题】跟随系统→深→浅循环，data-theme 实际变化
 await step("【日志面板】上缘拖动调高 → 双击复位 → 收起/展开，状态持久化", async () => {
   const panel = page.getByTestId("logs-panel");
   const rz = page.getByTestId("logs-resizer");
+  // 日志面板默认收起（收起时拖动条不存在），先展开再做拖动测试
+  const toggle0 = page.getByTestId("logs-toggle");
+  if ((await toggle0.innerText()).includes("展开")) {
+    await toggle0.click();
+    await page.waitForTimeout(200);
+  }
   const startH = (await panel.boundingBox()).height;
   const box = await rz.boundingBox();
   await page.mouse.move(box.x + box.width / 2, box.y + 4);
