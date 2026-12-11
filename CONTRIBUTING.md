@@ -76,10 +76,11 @@ refactor(quota): 重构额度解析
 src/                  # React 前端（App.tsx 顶栏与卡片，ProviderForm 编辑表单）
 src-tauri/src/
   commands.rs         # Tauri 命令层（前端 invoke 的入口，保持薄）
-  engine.rs           # 激活引擎（最小请求点燃窗口）
+  engine.rs           # 激活引擎（最小请求点燃窗口；结果三分）
+  activation.rs       # 激活前后判定（上层额度预检 / 后置确认 / 自动模式判定）
   quota.rs            # 15 家供应商的额度/余额查询
   net_err.rs          # 网络错误分类与提示文案
-  scheduler.rs        # 定时调度（30s tick + 去重）
+  scheduler.rs        # 调度（30s tick + 去重；按时间 / 自动两种模式）
   cc_sync.rs          # cc-switch 数据库只读同步
   store.rs / state.rs # 配置持久化与全局状态
   proxy/              # （预留）本地路由转发
