@@ -379,10 +379,11 @@ function SchedRow({ p, onChanged }: { p: ProviderCard; onChanged: () => void }) 
       .then(onChanged)
       .catch(() => {});
 
-  /** 切换触发方式：两种模式互斥，切换后保留各自的既有配置 */
+  /** 切换触发方式：只改模式，不动时间点——切到自动再切回来时，
+   *  用户之前设置的时间原样还在（清空会让人白配一遍）。 */
   const setMode = (mode: string) =>
     api
-      .setSchedule(p.id, p.enabled, mode === "schedule" ? p.times : [], mode)
+      .setSchedule(p.id, p.enabled, p.times, mode)
       .then(onChanged)
       .catch(() => {});
 
