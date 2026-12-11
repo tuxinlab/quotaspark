@@ -22,6 +22,13 @@
   --line-strong: #363b44;
   --track: #202429;
 
+  /* 额度区等高基准（实测于 1240px 视口）：档位行 56 / 间距 11 / 查询行 22。
+     额度区总高 = 档位行×N + 间距×(N-1) + 查询行 + 与查询行之间的间距 + 上内边距 */
+  --tier-h: 56px;
+  --tier-gap: 11px;
+  --quota-ts-h: 22px;
+  --quota-pad: 12px;
+
   /* 文字 */
   --text: #e6e6e3;
   --muted: #8b8d94;
@@ -577,6 +584,13 @@ button.danger-solid:hover:not(:disabled) {
   border-top: 1px solid var(--line);
   margin-top: 12px;
   padding-top: 12px;
+  /* 档位数量不同的卡（2 档 vs 3 档）互相错位：给额度区统一最小高度，
+     让后面的「设定激活」行从同一基线开始，2 档的卡用空白补齐。
+     数值 = 三档卡（档位头 + 进度条 + 重置时间）×3 + 间距 + 查询行，
+     实测于 1240px 视口；档位更多时会自然撑高，不会裁切。 */
+  min-height: calc(
+    var(--tier-h) * 3 + var(--tier-gap) * 3 + var(--quota-ts-h) + var(--quota-pad)
+  );
 }
 
 .tier-head {
