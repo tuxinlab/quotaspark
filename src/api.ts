@@ -65,6 +65,16 @@ export interface SyncReport {
   total: number;
 }
 
+/** 桌面小组件与额度自动刷新设置 */
+export interface ExtrasSettings {
+  widget_enabled: boolean;
+  widget_pinned: boolean;
+  auto_refresh_enabled: boolean;
+  auto_refresh_minutes: number;
+  refresh_min_minutes: number;
+  refresh_max_minutes: number;
+}
+
 export const api = {
   getProviders: () => invoke<ProviderCard[]>("get_providers"),
   getLogs: () => invoke<LogEntry[]>("get_logs"),
@@ -81,5 +91,13 @@ export const api = {
   setAutostart: (enabled: boolean) => invoke<void>("set_autostart", { enabled }),
   /** 下载更新前调用：写「刚更新完」标记，更新重启后即使带 --minimized 也显示主窗口 */
   markJustUpdated: () => invoke<void>("mark_just_updated"),
+  getExtrasSettings: () => invoke<ExtrasSettings>("get_extras_settings"),
+  setWidgetEnabled: (enabled: boolean) => invoke<void>("set_widget_enabled", { enabled }),
+  setWidgetPinned: (pinned: boolean) => invoke<void>("set_widget_pinned", { pinned }),
+  saveWidgetPos: () => invoke<void>("save_widget_pos"),
+  resetWidgetPos: () => invoke<void>("reset_widget_pos"),
+  openMainWindow: () => invoke<void>("open_main_window"),
+  setAutoRefresh: (enabled: boolean, minutes: number) =>
+    invoke<number>("set_auto_refresh", { enabled, minutes }),
   onChanged: (cb: () => void) => listen("state-changed", cb),
 };

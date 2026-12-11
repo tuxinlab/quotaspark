@@ -2,13 +2,14 @@
  * 全面端到端测试：通过 CDP 附加到应用的 WebView2，模拟真实用户操作。
  * 覆盖：页面加载、主题、同步、供应商增删改查、卡片拖拽排序、高级配置（团队版条件字段）、
  * 调度（模板/chips 增改删/开关）、激活失败路径、额度查询成功+失败路径、
- * 支持性标记、开机自启、自定义确认弹窗、审计日志。
+ * 支持性标记、开机自启、桌面小组件与额度自动刷新、自定义确认弹窗、审计日志。
  *
  * 运行前提：应用以 WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS="--remote-debugging-port=9222" 启动。
  * 用法：node scripts/e2e.mjs
  */
 import { chromium } from "playwright-core";
 import { mkdirSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 
 const CDP = process.env.E2E_CDP ?? "http://127.0.0.1:9222";
 const SHOT_DIR = "e2e-artifacts";
@@ -69,8 +70,11 @@ async function step(name, fn) {
 
 const browser = await chromium.connectOverCDP(CDP);
 const context = browser.contexts()[0];
+/** 主窗口：URL 不带 window=widget（小组件是同一 dev 地址加 query，必须排除） */
+const isMainPage = p => p.url().includes("localhost:1420") && !p.url().includes("window=widget");
+const isWidgetPage = p => p.url().includes("window=widget");
 page =
-  context.pages().find(p => p.url().includes("localhost:1420")) ??
+  context.pages().find(isMainPage) ??
   (await context.newPage().then(async p => {
     await p.goto("http://localhost:1420");
     return p;
@@ -517,6 +521,202 @@ await step("【检查更新】顶栏按钮 → 有反馈（未配置更新源时
     10000,
   );
   await page.screenshot({ path: `${SHOT_DIR}/07-update-check.png` });
+});
+
+/* ── 5b. 桌面小组件与额度自动刷新 ─────────────────────────── */
+
+/** 打开「小组件／刷新」面板（已开则不动） */
+async function openExtras() {
+  if (!(await page.getByTestId("extras-pop").count())) {
+    await page.getByTestId("extras-btn").click();
+    await page.getByTestId("extras-pop").waitFor({ timeout: 3000 });
+  }
+}
+
+/** 等小组件窗口出现（CDP target 里带 window=widget） */
+async function waitWidgetTarget(timeoutMs = 6000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const list = await (await fetch(`${CDP}/json/list`)).json();
+    const t = list.find(x => x.url.includes("window=widget"));
+    if (t) return t;
+    await page.waitForTimeout(300);
+  }
+  throw new Error("小组件窗口未创建");
+}
+
+await step("【小组件】面板默认关闭 → 开启后出现只读小组件窗口（仅五小时额度）", async () => {
+  await openExtras();
+  const tog = page.getByTestId("widget-toggle");
+  // 上次运行可能留着开启状态：先归零，验证「从关到开」
+  if ((await tog.innerText()).includes("已开启")) {
+    await tog.click();
+    await page.waitForTimeout(1200);
+  }
+  const before = (await (await fetch(`${CDP}/json/list`)).json()).filter(x =>
+    x.url.includes("window=widget"),
+  );
+  if (before.length) throw new Error("关闭状态下不应存在小组件窗口");
+
+  await tog.click();
+  const target = await waitWidgetTarget();
+  if (!target.url.includes("window=widget")) throw new Error("小组件 URL 未带分流参数");
+
+  // 小组件是新开的 WebView：等它出现在 playwright 的 context.pages() 里再断言
+  let widgetPage;
+  await pollUntil(
+    async () => {
+      widgetPage = context.pages().find(isWidgetPage);
+      return { ok: !!widgetPage, value: context.pages().map(p => p.url()) };
+    },
+    "playwright 未识别到小组件窗口",
+    8000,
+  );
+  await widgetPage.getByTestId("widget-root").waitFor({ timeout: 8000 });
+  const text = await widgetPage.getByTestId("widget-root").innerText();
+  if (!text.includes("五小时额度")) throw new Error(`小组件标题不对：${text.slice(0, 60)}`);
+  if (text.includes("本周额度") || text.includes("本月额度"))
+    throw new Error("小组件不应显示周/月额度");
+  // 窗口刚创建时 getProviders 还没返回：轮询等首行渲染
+  await pollUntil(
+    async () => {
+      const n = await widgetPage.getByTestId("widget-row").count();
+      return { ok: n > 0, value: `${n} rows` };
+    },
+    "小组件没有任何供应商行",
+    10000,
+  );
+  // 窗口必须透明（圆角面板以外的区域不能有底色）
+  const bg = await widgetPage.evaluate(
+    () => getComputedStyle(document.documentElement).backgroundColor,
+  );
+  if (bg !== "rgba(0, 0, 0, 0)") throw new Error(`小组件窗口不透明：${bg}`);
+  await widgetPage.screenshot({ path: `${SHOT_DIR}/12-widget.png` });
+});
+
+await step("【小组件】行内 ↻ 刷新真实触发额度查询（活动日志出现 quota 记录）", async () => {
+  const widgetPage = context.pages().find(isWidgetPage);
+  if (!widgetPage) throw new Error("小组件窗口不存在");
+  const cutoff = Date.now();
+  await widgetPage.getByTestId("widget-refresh").first().click();
+  await pollUntil(
+    async () => {
+      const logs = await page.evaluate(async () => {
+        const { api } = await import("/src/api.ts");
+        return await api.getLogs();
+      });
+      const hit = logs.find(l => l.kind === "quota" && l.ts >= cutoff);
+      return { ok: !!hit, value: hit ? `${hit.provider_name} ${hit.ok}` : "none" };
+    },
+    "小组件刷新没有产生额度查询日志",
+    15000,
+  );
+});
+
+await step("【小组件】位置持久化：移动窗口后配置记下坐标，重启沿用", async () => {
+  const widgetPage = context.pages().find(isWidgetPage);
+  if (!widgetPage) throw new Error("小组件窗口不存在");
+  await widgetPage.evaluate(async () => {
+    const { getCurrentWindow, PhysicalPosition } = await import(
+      "/node_modules/.vite/deps/@tauri-apps_api_window.js"
+    );
+    await getCurrentWindow().setPosition(new PhysicalPosition(420, 260));
+  });
+  await page.waitForTimeout(1400);
+  const pos = await widgetPage.evaluate(async () => {
+    const { getCurrentWindow } = await import("/node_modules/.vite/deps/@tauri-apps_api_window.js");
+    return await getCurrentWindow().outerPosition();
+  });
+  if (pos.x !== 420 || pos.y !== 260) throw new Error(`窗口未移动：${JSON.stringify(pos)}`);
+  // 前端 onMoved → save_widget_pos 是节流的，等坐标真正写进 config.json
+  const cfgPath = `${process.env.USERPROFILE}/.cc-activator/config.json`;
+  await pollUntil(
+    async () => {
+      const cfg = JSON.parse(await readFile(cfgPath, "utf8"));
+      return { ok: JSON.stringify(cfg.widget_pos) === "[420,260]", value: JSON.stringify(cfg.widget_pos) };
+    },
+    "小组件位置未持久化到配置",
+    6000,
+  );
+});
+
+await step("【小组件】点击行 → 打开并聚焦主窗口", async () => {
+  const widgetPage = context.pages().find(isWidgetPage);
+  if (!widgetPage) throw new Error("小组件窗口不存在");
+  // 先把主窗口藏起来
+  await page.evaluate(async () => {
+    await window.__TAURI_INTERNALS__.invoke("plugin:window|hide", { label: "main" });
+  });
+  await page.waitForTimeout(600);
+  const hidden = await page.evaluate(async () => {
+    const { getCurrentWindow } = await import(
+      "/node_modules/.vite/deps/@tauri-apps_api_window.js"
+    );
+    return await getCurrentWindow().isVisible();
+  });
+  if (hidden) throw new Error("主窗口未能隐藏，无法验证打开行为");
+
+  await widgetPage.getByTestId("widget-row").first().click();
+  await pollUntil(
+    async () => {
+      const vis = await page.evaluate(async () => {
+        const { getCurrentWindow } = await import(
+          "/node_modules/.vite/deps/@tauri-apps_api_window.js"
+        );
+        return await getCurrentWindow().isVisible();
+      });
+      return { ok: vis === true, value: String(vis) };
+    },
+    "点击小组件后主窗口未显示",
+    8000,
+  );
+});
+
+await step("【小组件】关闭开关 → 窗口被真正销毁（不是只隐藏）", async () => {
+  await openExtras();
+  await page.getByTestId("widget-toggle").click();
+  await page.waitForTimeout(1500);
+  const left = (await (await fetch(`${CDP}/json/list`)).json()).filter(x =>
+    x.url.includes("window=widget"),
+  );
+  if (left.length) throw new Error("关闭后小组件 target 仍存在（窗口没销毁）");
+  // 复原为关闭状态并收起面板，避免影响其它步骤
+  await page.keyboard.press("Escape").catch(() => {});
+  await page.mouse.click(8, 8);
+});
+
+await step("【自动刷新】默认关闭 → 开启后立刻刷新一轮（间隔可设）", async () => {
+  await openExtras();
+  const tog = page.getByTestId("auto-refresh-toggle");
+  if ((await tog.innerText()).includes("已开启")) {
+    await tog.click();
+    await page.waitForTimeout(800);
+  }
+  const cutoff = Date.now();
+  await tog.click();
+  await pollUntil(
+    async () => {
+      const logs = await page.evaluate(async () => {
+        const { api } = await import("/src/api.ts");
+        return await api.getLogs();
+      });
+      const hit = logs.find(l => l.kind === "quota" && l.ts >= cutoff);
+      return { ok: !!hit, value: hit ? hit.provider_name : "none" };
+    },
+    "开启自动刷新后没有立刻刷新额度",
+    15000,
+  );
+  // 间隔：改成 60 分钟并确认回写（后端夹范围）
+  const sel = page.getByTestId("refresh-interval");
+  await sel.selectOption("60");
+  await page.waitForTimeout(700);
+  const minutes = await page.getByTestId("refresh-minutes").inputValue();
+  if (minutes !== "60") throw new Error(`刷新间隔未生效：${minutes}`);
+  // 关掉，恢复默认关闭状态
+  await tog.click();
+  await page.waitForTimeout(500);
+  if (!(await tog.innerText()).includes("已关闭")) throw new Error("自动刷新未关闭");
+  await page.mouse.click(8, 8);
 });
 
 /* ── 6. 删除 ─────────────────────────────────────────────── */

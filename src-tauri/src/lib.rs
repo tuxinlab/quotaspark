@@ -4,9 +4,11 @@ mod commands;
 mod engine;
 mod net_err;
 mod quota;
+mod refresh;
 mod scheduler;
 mod state;
 mod store;
+mod widget;
 
 use state::{AppState, Inner};
 use std::collections::HashMap;
@@ -60,6 +62,8 @@ pub fn run() {
         config_path,
         logs,
         quota: HashMap::new(),
+        last_auto_refresh: None,
+        auto_refreshing: false,
     })));
 
     tauri::Builder::default()
@@ -99,6 +103,13 @@ pub fn run() {
             commands::get_autostart,
             commands::set_autostart,
             commands::mark_just_updated,
+            commands::get_extras_settings,
+            commands::set_widget_enabled,
+            commands::set_widget_pinned,
+            commands::save_widget_pos,
+            commands::reset_widget_pos,
+            commands::open_main_window,
+            commands::set_auto_refresh,
         ])
         .setup(|app| {
             let handle = app.handle().clone();
@@ -181,6 +192,14 @@ pub fn run() {
                 scheduler::spawn_scheduler(handle.clone(), shared);
             }
 
+            // 额度自动刷新（默认关闭；开关与间隔存在配置里）
+            {
+                let shared = handle.state::<AppState>().0.clone();
+                refresh::spawn_auto_refresh(handle.clone(), shared);
+                // 小组件按上次的开关状态恢复（关着就不创建窗口）
+                widget::restore_on_startup(&handle, &handle.state::<AppState>().0);
+            }
+
             // 启动时预取一次支持的供应商额度
             {
                 let handle2 = handle.clone();
@@ -203,10 +222,14 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            // 关闭窗口 = 隐藏到托盘，保持调度器运行
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                api.prevent_close();
-                let _ = window.hide();
+                // 主窗口关闭 = 隐藏到托盘，保持调度器运行；
+                // 小组件关闭 = 真正销毁（下次开启时按最新配置重建）。
+                // 不能一刀切 prevent_close：否则小组件只是被隐藏，target 一直占着。
+                if window.label() == "main" {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
             }
         })
         .run(tauri::generate_context!())

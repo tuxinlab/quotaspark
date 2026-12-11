@@ -15,6 +15,11 @@ pub struct Inner {
     pub logs: Vec<LogEntry>,
     /// 供应商 id -> 最近一次额度查询结果
     pub quota: HashMap<String, QuotaResult>,
+    /// 最近一次「额度自动刷新」的开始时刻（毫秒）。只在内存里记：
+    /// 重启后立刻补刷一次无副作用，不必持久化。
+    pub last_auto_refresh: Option<i64>,
+    /// 自动刷新正在进行中：防止上一轮还没跑完又开一轮
+    pub auto_refreshing: bool,
 }
 
 #[derive(Clone)]

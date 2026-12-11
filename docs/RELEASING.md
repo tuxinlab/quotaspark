@@ -15,9 +15,12 @@
   **当前**界面。截图不随代码变化自动更新，界面改过就必须重拍：
   ```bash
   WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS="--remote-debugging-port=9222" npm run tauri dev
-  node scripts/take-screenshots.mjs     # 查一轮额度后分别抓深浅两色
+  node scripts/take-screenshots.mjs     # 查一轮额度后抓深浅两色 + 桌面小组件
   ```
-  重拍后确认两张图的字节数不同（相同说明主题没切换成功）。
+  脚本会做三件事：
+  - 用真实顶栏按钮切主题（直接改 localStorage 会被 React 重渲染打回去）
+  - 收尾校验两张主题图**字节数必须不同**（相同说明主题没切成功）
+  - 抓一张 `docs/screenshot-widget.png`（自动开关小组件，抓完复原用户设置）
 - **术语一致性**：README 里的功能名必须与界面上出现的文案一致
   （例如界面叫「自动」，文档就不能写成「空窗即点燃」）。
 - **功能清单**：新增/删除触发方式、供应商、开关时同步 README 的功能列表

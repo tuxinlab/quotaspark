@@ -228,6 +228,15 @@ pub fn supports_auto_empty(base_url: &str, plan_type: Option<&str>) -> bool {
         .unwrap_or(false)
 }
 
+/// 该供应商能否自动查额度：域名在支持清单里，或显式标注了智谱团队版
+/// （团队版与个人版 base_url 相同，无法靠域名区分）。
+pub fn supports_quota_query(base_url: &str, plan_type: Option<&str>) -> bool {
+    plan_type
+        .map(|s| s.eq_ignore_ascii_case("zhipu_team"))
+        .unwrap_or(false)
+        || detect_kind(base_url).is_some()
+}
+
 pub fn detect_label(kind: Kind) -> &'static str {
     match kind {
         Kind::Kimi => "Kimi For Coding",
@@ -2814,7 +2823,6 @@ mod tests {
     }
 
     #[test]
-    #[test]
     fn test_supports_auto_empty() {
         use Kind::*;
         // 有窗口的：自动模式可用
@@ -2868,6 +2876,7 @@ mod tests {
         assert!(!supports_auto_empty("https://unknown.example.com/v1", None));
     }
 
+    #[test]
     fn test_detect_ollama_cloud() {
         use Kind::*;
         for url in [

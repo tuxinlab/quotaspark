@@ -3,13 +3,12 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { api, type LogEntry, type ProviderCard, type ProviderConfig, type SyncReport, type QuotaTier } from "./api";
 import { computeQuotaPace, paceHint, paceLabel } from "./pace";
+import { fmtRemaining, fmtTime } from "./time";
+import { useThemeCycle } from "./theme";
 import ProviderForm, { QUOTA_SUPPORTED_HINT } from "./ProviderForm";
+import ExtrasPanel from "./ExtrasPanel";
 import UpdateButton from "./UpdateButton";
 import "./App.css";
-
-function fmtTime(ts: number) {
-  return new Date(ts).toLocaleTimeString("zh-CN", { hour12: false });
-}
 
 /** 档位带重置时间时每 30s 重渲染一次，让「剩余多久重置」保持新鲜 */
 function useMinuteTicker(active: boolean) {
@@ -19,18 +18,6 @@ function useMinuteTicker(active: boolean) {
     const id = window.setInterval(() => setTick((n) => n + 1), 30_000);
     return () => window.clearInterval(id);
   }, [active]);
-}
-
-// 剩余时长展示：3天2小时 / 3小时12分 / 12分钟 / 不到1分钟；已过返回 null
-function fmtRemaining(sec: number): string | null {
-  if (!(sec > 0)) return null;
-  const d = Math.floor(sec / 86400);
-  const h = Math.floor((sec % 86400) / 3600);
-  const m = Math.floor((sec % 3600) / 60);
-  if (d > 0) return `${d}天${h}小时`;
-  if (h > 0) return `${h}小时${m}分`;
-  if (m > 0) return `${m}分钟`;
-  return "不到1分钟";
 }
 
 function TierBar({ tier, queriedAt }: { tier: QuotaTier; queriedAt?: number }) {
@@ -77,28 +64,6 @@ function TierBar({ tier, queriedAt }: { tier: QuotaTier; queriedAt?: number }) {
 }
 
 /* ── 主题切换：跟随系统 → 深 → 浅 循环，localStorage 持久化 ── */
-
-type ThemeMode = "auto" | "dark" | "light";
-const THEME_ORDER: ThemeMode[] = ["auto", "dark", "light"];
-
-function useThemeCycle(): [ThemeMode, () => void] {
-  const [mode, setMode] = useState<ThemeMode>(() => {
-    const saved = localStorage.getItem("qs-theme");
-    return saved === "dark" || saved === "light" || saved === "auto" ? saved : "auto";
-  });
-  useEffect(() => {
-    localStorage.setItem("qs-theme", mode);
-    const mq = window.matchMedia("(prefers-color-scheme: light)");
-    const apply = () => {
-      document.documentElement.dataset.theme =
-        mode === "auto" ? (mq.matches ? "light" : "dark") : mode;
-    };
-    apply();
-    mq.addEventListener("change", apply);
-    return () => mq.removeEventListener("change", apply);
-  }, [mode]);
-  return [mode, () => setMode(THEME_ORDER[(THEME_ORDER.indexOf(mode) + 1) % 3])];
-}
 
 const SunIcon = () => (
   <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
@@ -764,6 +729,7 @@ export default function App() {
             {autostart ? "开机自启 ✓" : "开机自启"}
           </button>
           <UpdateButton onNotice={showNotice} />
+          <ExtrasPanel onNotice={showNotice} />
           <button onClick={onSync} data-testid="sync-btn">同步 cc-switch 配置</button>
           <button onClick={() => setEditing(null)} data-testid="add-btn">＋ 手动添加</button>
           <button

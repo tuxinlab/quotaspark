@@ -29,7 +29,9 @@ cd src-tauri && cargo fmt && cargo clippy -- -D warnings   # 须零警告
 ## 结构与分层
 
 - `src/`：React 前端。App.tsx（顶栏 + 供应商卡片）、ProviderForm.tsx（编辑表单）、
-  UpdateButton.tsx、api.ts（Tauri invoke 封装）。样式只写在 `src/App.css`。
+  Widget.tsx（桌面小组件界面）、ExtrasPanel.tsx（顶栏「小组件／刷新」设置浮层）、
+  UpdateButton.tsx、api.ts（Tauri invoke 封装）、theme.ts / time.ts（主题与时间格式，
+  主窗口与小组件共用）。样式只写在 `src/App.css` 与 `src/Widget.css`。
 - `src-tauri/src/`：
   - `commands.rs` — Tauri 命令层（前端 invoke 入口），保持薄，业务逻辑放对应模块
   - `engine.rs` — 激活引擎；模型名会剥掉 cc-switch 的 `[1M]` 后缀；请求结果三分
@@ -38,9 +40,13 @@ cd src-tauri && cargo fmt && cargo clippy -- -D warnings   # 须零警告
   - `quota.rs` — 15 家供应商额度/余额查询（端点与解析移植自 cc-switch，含 Command Code、小米 MiMo、Ollama Cloud；识别按域名边界匹配）
   - `net_err.rs` — 网络错误分类（防火墙 / 拒连 / 超时 / DNS / TLS）与文案，错误里去掉 URL
   - `scheduler.rs` — 30s tick 调度 + 触发去重（去重键持久化在配置，重启不重发）
+  - `refresh.rs` — 额度自动刷新（默认关闭，可设 5~1440 分钟间隔）
+  - `widget.rs` — 桌面小组件窗口生命周期（按需创建/销毁、置顶、位置持久化）；
+    窗口操作命令必须是 async（见下方陷阱）
   - `cc_sync.rs` — 同步 `~/.cc-switch/cc-switch.db`
   - `store.rs` / `state.rs` — `~/.cc-activator/config.json` 持久化（原子写入）与全局状态
-  - `lib.rs` — 插件注册与托盘
+  - `lib.rs` — 插件注册与托盘；关闭事件里只对 `main` 窗口 prevent_close，
+    `widget` 窗口要真正销毁
 
 ## 硬性规则
 
@@ -66,6 +72,16 @@ cd src-tauri && cargo fmt && cargo clippy -- -D warnings   # 须零警告
   （SchedRow 的既定写法）。别再给卡片加 transform，否则这个坑会回来
 - **e2e 的 chips/时间断言按内容定位**：chips 排序显示，且用户自己的卡片也有 chips，
   必须用 `testChips(page)` + `filter({ hasText })`，不要按位置取
+- **创建/操作窗口的命令必须是 async**：Tauri 同步命令跑在主线程，而
+  `WebviewWindowBuilder::build()` 在 Windows 上要等主线程处理窗口消息——同步命令里
+  调用会自己等自己，命令永不返回、整个界面卡死（小组件功能踩过）。所有涉及窗口的
+  命令都写成 `pub async fn`，并让 `state` 用 `tauri::State<'_, AppState>`
+- **窗口关闭事件要按 label 分流**：`on_window_event` 里只对 `main` 做
+  prevent_close + hide；`widget` 直接让它关，才能销毁 WebView（否则只是隐藏，
+  target 一直占着，"关闭小组件"看起来没生效）
+- **e2e 选窗口必须排除小组件**：小组件与主界面是同一份前端资源
+  （`index.html?window=widget`），`context.pages().find(p => p.url().includes("localhost:1420"))`
+  可能选中小组件。用 `isMainPage` / `isWidgetPage` 两个判定（scripts/e2e.mjs 已内置）
 - **改版本号后 Cargo.lock 会跟着变**（build 时），记得一并提交
 - **改应用图标**：改 `public/favicon.svg` 同款设计 → 渲染 1024×1024 的 `app-icon.png` →
   `npx tauri icon app-icon.png` 重新生成全套（打包后生效）

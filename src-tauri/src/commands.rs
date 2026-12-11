@@ -10,7 +10,7 @@ use chrono::NaiveTime;
 use serde::Serialize;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_autostart::ManagerExt;
 
 fn notify(app: &AppHandle) {
@@ -53,11 +53,7 @@ pub fn get_providers(state: tauri::State<AppState>) -> Vec<ProviderCard> {
         .iter()
         .map(|p| {
             // 与 quota::dispatch 的路由一致：已知域名，或显式指定的智谱团队版
-            let supports_quota = quota::detect_kind(&p.base_url).is_some()
-                || p.plan_type
-                    .as_deref()
-                    .map(|s| s.eq_ignore_ascii_case("zhipu_team"))
-                    .unwrap_or(false);
+            let supports_quota = quota::supports_quota_query(&p.base_url, p.plan_type.as_deref());
             let supports_auto_empty =
                 quota::supports_auto_empty(&p.base_url, p.plan_type.as_deref());
             ProviderCard {
@@ -473,11 +469,7 @@ pub fn spawn_activation_with_key(
             );
             tokio::time::sleep(std::time::Duration::from_millis(delay_ms as u64)).await;
         }
-        let supports_quota = quota::detect_kind(&p.base_url).is_some()
-            || p.plan_type
-                .as_deref()
-                .map(|s| s.eq_ignore_ascii_case("zhipu_team"))
-                .unwrap_or(false);
+        let supports_quota = quota::supports_quota_query(&p.base_url, p.plan_type.as_deref());
 
         // ① 激活前预检：上层额度（周/月）已耗尽时不发，白烧（借鉴 PR #8420 SEL-04）
         //    只拦「确定耗尽」，拿不到额度数据时一律放行——不凭空阻止用户主动点击
@@ -665,31 +657,122 @@ pub async fn fetch_and_store_quota(
     q
 }
 
+// ── 桌面小组件 / 额度自动刷新 ────────────────────────────────
+
+/// 小组件与自动刷新的当前设置，供顶栏设置面板渲染。
+#[derive(Serialize)]
+pub struct ExtrasSettings {
+    widget_enabled: bool,
+    widget_pinned: bool,
+    auto_refresh_enabled: bool,
+    auto_refresh_minutes: i64,
+    /// 自动刷新间隔允许范围（分钟），前端据此约束输入框
+    refresh_min_minutes: i64,
+    refresh_max_minutes: i64,
+}
+
+#[tauri::command]
+pub fn get_extras_settings(state: tauri::State<AppState>) -> ExtrasSettings {
+    let st = state.0.lock().unwrap();
+    ExtrasSettings {
+        widget_enabled: st.config.widget_enabled,
+        widget_pinned: st.config.widget_pinned,
+        auto_refresh_enabled: st.config.auto_refresh_enabled,
+        auto_refresh_minutes: st.config.auto_refresh_minutes,
+        refresh_min_minutes: crate::store::REFRESH_MINUTES_MIN,
+        refresh_max_minutes: crate::store::REFRESH_MINUTES_MAX,
+    }
+}
+
+/// 开/关桌面小组件。开启时立即创建窗口（不等重启）。
+///
+/// 必须是 async：Tauri 的同步命令跑在主线程，而 `WebviewWindowBuilder::build()`
+/// 在 Windows 上要等主线程处理窗口消息，同步命令里调用会自己等自己——命令
+/// 永不返回、整界面卡死（实测踩过）。async 命令跑在异步线程上就没有这个问题。
+#[tauri::command]
+pub async fn set_widget_enabled(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    enabled: bool,
+) -> Result<(), String> {
+    crate::widget::set_enabled(&app, &state.0, enabled)
+}
+
+/// 小组件置顶开关（理由同上：会操作系统窗口属性）。
+#[tauri::command]
+pub async fn set_widget_pinned(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    pinned: bool,
+) -> Result<(), String> {
+    crate::widget::set_pinned(&app, &state.0, pinned)
+}
+
+/// 小组件拖动结束后保存窗口位置（前端 mousemove 触发）。
+#[tauri::command]
+pub async fn save_widget_pos(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+) -> Result<(), String> {
+    match app.get_webview_window(crate::widget::WIDGET_LABEL) {
+        Some(win) => crate::widget::persist_pos(&win, &state.0),
+        None => Ok(()),
+    }
+}
+
+/// 小组件挪回主屏右上角（拖到已拔掉的外接屏后找不回来时用）。
+#[tauri::command]
+pub async fn reset_widget_pos(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+) -> Result<(), String> {
+    crate::widget::reset_position(&app, &state.0)
+}
+
+/// 点小组件主体：显示并聚焦主窗口。
+#[tauri::command]
+pub async fn open_main_window(app: AppHandle) -> Result<(), String> {
+    let win = app
+        .get_webview_window("main")
+        .ok_or_else(|| "主窗口不存在".to_string())?;
+    win.show().map_err(|e| e.to_string())?;
+    let _ = win.unminimize();
+    win.set_focus().map_err(|e| e.to_string())
+}
+
+/// 额度自动刷新设置：开关 + 间隔（分钟，夹到 5~1440）。
+/// 从关到开时立刻刷一轮（用户点了开关马上看到新数据），只改间隔则等下一轮。
+#[tauri::command]
+pub fn set_auto_refresh(
+    app: AppHandle,
+    state: tauri::State<AppState>,
+    enabled: bool,
+    minutes: i64,
+) -> Result<i64, String> {
+    let minutes = crate::store::clamp_refresh_minutes(minutes);
+    let turned_on = {
+        let mut st = state.0.lock().unwrap();
+        let was_enabled = st.config.auto_refresh_enabled;
+        st.config.auto_refresh_enabled = enabled;
+        st.config.auto_refresh_minutes = minutes;
+        st.config.save(&st.config_path)?;
+        let turned_on = enabled && !was_enabled;
+        if turned_on {
+            // 清掉上次时刻：trigger_now 之外，tick 也会把它当作「该刷了」
+            st.last_auto_refresh = None;
+        }
+        turned_on
+    };
+    notify(&app);
+    if turned_on {
+        crate::refresh::trigger_now(app, state.0.clone());
+    }
+    Ok(minutes)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::engine::WINDOW_MS;
-
-    fn five_tier(resets_at: Option<&str>, ts: Option<i64>) -> quota::QuotaTier {
-        quota::QuotaTier {
-            name: "五小时窗口".into(),
-            utilization: 1.0,
-            resets_at: resets_at.map(str::to_string),
-            resets_at_ts: ts,
-            amount: None,
-        }
-    }
-
-    fn q_ok(tiers: Vec<quota::QuotaTier>) -> quota::QuotaResult {
-        quota::QuotaResult {
-            ok: true,
-            plan: None,
-            tiers,
-            balance_text: None,
-            error: None,
-            ts: 0,
-        }
-    }
 
     /// 回归测试：同步导入循环会在极短时间内连续生成多个 id，
     /// 微秒时间戳在同一微秒内会碰撞，id 必须附加进程内单调序号保证唯一。

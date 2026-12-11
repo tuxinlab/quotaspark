@@ -15,6 +15,42 @@ fn default_trigger_mode() -> String {
     "schedule".to_string()
 }
 
+/// 小组件默认置顶：桌面小窗浮在其他窗口上方才方便随时瞟一眼。
+fn default_widget_pinned() -> bool {
+    true
+}
+
+/// 额度自动刷新间隔默认 30 分钟（仅在用户开启自动刷新后生效）。
+fn default_refresh_minutes() -> i64 {
+    30
+}
+
+/// 自动刷新间隔的合法范围（分钟）：太短会频繁打供应商接口，太长等于没开。
+pub const REFRESH_MINUTES_MIN: i64 = 5;
+pub const REFRESH_MINUTES_MAX: i64 = 1440;
+
+/// 把前端传来的刷新间隔夹到合法范围；非正数回落到默认 30 分钟。
+pub fn clamp_refresh_minutes(v: i64) -> i64 {
+    if v <= 0 {
+        return default_refresh_minutes();
+    }
+    v.clamp(REFRESH_MINUTES_MIN, REFRESH_MINUTES_MAX)
+}
+
+#[cfg(test)]
+mod clamp_tests {
+    use super::{clamp_refresh_minutes, REFRESH_MINUTES_MAX, REFRESH_MINUTES_MIN};
+
+    #[test]
+    fn clamp_refresh_minutes_bounds() {
+        assert_eq!(clamp_refresh_minutes(0), 30);
+        assert_eq!(clamp_refresh_minutes(-5), 30);
+        assert_eq!(clamp_refresh_minutes(1), REFRESH_MINUTES_MIN);
+        assert_eq!(clamp_refresh_minutes(30), 30);
+        assert_eq!(clamp_refresh_minutes(99999), REFRESH_MINUTES_MAX);
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ProviderConfig {
     #[serde(default)]
@@ -88,6 +124,21 @@ pub struct Config {
     /// 启动时会自动补开自启并写标记；标记存在后即以顶栏开关的注册状态为准。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub autostart_defaulted: Option<bool>,
+    /// 桌面小组件是否开启（`~/.cc-activator` 里只存意图，窗口由运行期创建/销毁）
+    #[serde(default)]
+    pub widget_enabled: bool,
+    /// 小组件是否置顶（默认是，可关掉让它留在桌面上被其它窗口盖住）
+    #[serde(default = "default_widget_pinned")]
+    pub widget_pinned: bool,
+    /// 小组件窗口左上角屏幕坐标（物理像素）；None = 首次出现在主屏工作区右上角
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub widget_pos: Option<(i32, i32)>,
+    /// 额度自动刷新开关：默认关闭，需用户手动开启
+    #[serde(default)]
+    pub auto_refresh_enabled: bool,
+    /// 自动刷新间隔（分钟），默认 30，范围 5~1440
+    #[serde(default = "default_refresh_minutes")]
+    pub auto_refresh_minutes: i64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

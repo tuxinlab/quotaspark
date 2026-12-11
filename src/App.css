@@ -1421,3 +1421,128 @@ body.resizing-v {
   border-color: var(--accent);
   background: color-mix(in srgb, var(--accent) 20%, transparent);
 }
+
+/* ── 顶栏设置浮层：桌面小组件 + 额度自动刷新 ──────────── */
+
+.extras-wrap {
+  position: relative;
+}
+
+.extras-pop {
+  /* 顶栏在窗口上缘，浮层只能往下展开 */
+  bottom: auto;
+  top: calc(100% + 6px);
+  right: 0;
+  width: 376px;
+  max-width: min(420px, calc(100vw - 32px));
+  padding: 4px;
+}
+
+.extras-loading {
+  padding: 18px 12px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.extras-sec {
+  padding: 10px 11px 12px;
+}
+
+.extras-sec + .extras-sec {
+  border-top: 1px solid var(--line);
+}
+
+.extras-sec-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 5px;
+}
+
+.extras-sec-head h4 {
+  margin: 0;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.extras-desc {
+  margin: 0 0 8px;
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.extras-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.extras-note {
+  margin: 7px 0 0;
+  color: var(--faint);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.extras-minutes {
+  width: 68px;
+  padding: 4px 7px;
+  font-size: 12px;
+  font-family: inherit;
+  text-align: right;
+  color: var(--text);
+  background: var(--surface-2);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-elem);
+  outline: none;
+  font-variant-numeric: tabular-nums;
+}
+
+.extras-minutes:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--ring);
+}
+
+.extras-unit {
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+/* 小开关：面板内的开/关按钮，比主按钮轻一档 */
+.mini-toggle {
+  padding: 3px 9px;
+  font-size: 11.5px;
+  color: var(--muted);
+  background: transparent;
+  border-color: var(--line-strong);
+  border-radius: var(--r-chip);
+}
+
+.mini-toggle.on {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 42%, transparent);
+  background: var(--accent-soft);
+}
+
+.mini-toggle:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.mini-btn {
+  padding: 3px 9px;
+  font-size: 11.5px;
+  color: var(--muted);
+  background: transparent;
+  border-color: var(--line);
+  border-radius: var(--r-chip);
+}
+
+.mini-btn:hover:not(:disabled) {
+  color: var(--text);
+  border-color: var(--muted);
+}
