@@ -76,6 +76,11 @@ cd src-tauri && cargo fmt && cargo clippy -- -D warnings   # 须零警告
 并更新根目录 `latest.json`（version/signature/url）。完整流程与签名密钥说明见
 `docs/RELEASING.md`——更新私钥（`~/.tauri/quotaspark.key`，不入库）丢失则无法再发更新。
 
+**发版前必须做文档自检**（`docs/RELEASING.md` 第 0b 步）：README 截图是否反映当前界面
+（界面改过就重拍，用 `scripts/take-screenshots.mjs`）、文档术语是否与界面文案一致、
+功能清单与新增模块是否已补进 README / AGENTS / CONTRIBUTING。README 是实时读取的、
+不随版本打包，最容易漏。
+
 ## 其他
 
 - 提交信息用 Conventional Commits，描述可中文（如 `feat(quota): …`）

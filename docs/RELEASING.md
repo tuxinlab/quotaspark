@@ -1,11 +1,32 @@
 # 发版与签名流程
 
-应用内置 Tauri 官方更新器（`tauri-plugin-updater`）。发新版固定五步：
+应用内置 Tauri 官方更新器（`tauri-plugin-updater`）。发新版固定六步：
 
 ## 0. 签名密钥
 
 - 私钥：`~/.tauri/quotaspark.key`（公钥已写入 `src-tauri/tauri.conf.json`）
 - **私钥丢失则无法再发布更新，务必备份**；私钥绝不入库（.gitignore 已排除 `*.key`）
+
+## 0b. 文档与截图自检（每次发版必做）
+
+仓库页的 README 是实时读取的，不随版本打包，因此**容易忘记同步**。发版前逐项核对：
+
+- **界面截图**：`docs/screenshot-dark.png` / `docs/screenshot-light.png` 是否反映
+  **当前**界面。截图不随代码变化自动更新，界面改过就必须重拍：
+  ```bash
+  WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS="--remote-debugging-port=9222" npm run tauri dev
+  node scripts/take-screenshots.mjs     # 查一轮额度后分别抓深浅两色
+  ```
+  重拍后确认两张图的字节数不同（相同说明主题没切换成功）。
+- **术语一致性**：README 里的功能名必须与界面上出现的文案一致
+  （例如界面叫「自动」，文档就不能写成「空窗即点燃」）。
+- **功能清单**：新增/删除触发方式、供应商、开关时同步 README 的功能列表
+  与 `AGENTS.md`、`CONTRIBUTING.md` 的结构说明。
+- **新增模块**：`src-tauri/src/` 下新增文件时，补进 `CONTRIBUTING.md` 的结构清单
+  与 `AGENTS.md` 的分层说明。
+
+历史教训：v0.2.0 发版时功能清单写对了，但截图仍是两周前的界面（没有当时的
+新下拉、日志也还默认展开），发布后才补——这类问题在这一步就能避免。
 
 ## 1. 改版本号（三处同步）
 
