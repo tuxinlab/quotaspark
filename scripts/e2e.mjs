@@ -591,6 +591,25 @@ await step("【小组件】面板默认关闭 → 开启后出现只读小组件
     () => getComputedStyle(document.documentElement).backgroundColor,
   );
   if (bg !== "rgba(0, 0, 0, 0)") throw new Error(`小组件窗口不透明：${bg}`);
+  // 只列「有五小时窗口」的供应商：按量计费（只有余额）的一律不出现。
+  // 回归点：过滤条件曾误用 supports_quota（对按量计费也为 true），
+  // 导致 DeepSeek / StepFun 等以「无五小时窗口 / 查询失败」混进小组件。
+  const unpinned = await page.evaluate(async () => {
+    const { api } = await import("/src/api.ts");
+    const cards = await api.getProviders();
+    return {
+      noWindow: cards.filter(c => !c.supports_auto_empty).map(c => c.name),
+      withWindow: cards.filter(c => c.supports_auto_empty).map(c => c.name),
+    };
+  });
+  const shownNames = await widgetPage
+    .locator('[data-testid="widget-row"]')
+    .evaluateAll(els => els.map(e => e.dataset.name));
+  const leaked = shownNames.filter(n => unpinned.noWindow.includes(n));
+  if (leaked.length)
+    throw new Error(`小组件混入了没有五小时窗口的供应商：${leaked.join("、")}`);
+  if (!shownNames.some(n => unpinned.withWindow.includes(n)))
+    throw new Error(`小组件没有显示任何有窗口的供应商（${shownNames.join("、")}）`);
   await widgetPage.screenshot({ path: `${SHOT_DIR}/12-widget.png` });
 });
 

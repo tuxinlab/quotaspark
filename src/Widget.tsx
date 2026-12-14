@@ -166,8 +166,10 @@ export default function Widget() {
     return () => un?.();
   }, []);
 
-  // 只列能查额度的供应商；按量计费的（只有余额）在小组件里没有可显示的内容
-  const shown = cards.filter((c) => c.supports_quota);
+  // 只列「有五小时窗口」的供应商：supports_auto_empty 正是这个判定
+  // （按量计费只能查到余额、没有窗口，列出来只会显示「无五小时窗口」）。
+  // 注意不能用 supports_quota：它对按量计费也为 true。
+  const shown = cards.filter((c) => c.supports_auto_empty);
   const latest = shown.reduce<number>((acc, c) => Math.max(acc, c.quota?.ts ?? 0), 0);
 
   return (
