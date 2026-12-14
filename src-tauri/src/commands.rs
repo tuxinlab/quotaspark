@@ -740,6 +740,12 @@ pub async fn open_main_window(app: AppHandle) -> Result<(), String> {
     win.set_focus().map_err(|e| e.to_string())
 }
 
+/// 小组件按内容自适应高度（宽度固定，见 widget.rs）。
+#[tauri::command]
+pub async fn resize_widget(app: AppHandle, height: f64) -> Result<(), String> {
+    crate::widget::resize(&app, height)
+}
+
 /// 额度自动刷新设置：开关 + 间隔（分钟，夹到 5~1440）。
 /// 从关到开时立刻刷一轮（用户点了开关马上看到新数据），只改间隔则等下一轮。
 #[tauri::command]

@@ -18,7 +18,10 @@ pub const WIDGET_LABEL: &str = "widget";
 
 /// 小组件逻辑尺寸（px）。高度按最多 4 个供应商估算，超出部分内部滚动。
 const WIDGET_W: f64 = 268.0;
-const WIDGET_H: f64 = 320.0;
+/// 初始高度：只是首帧的占位，随后前端按内容算高度（resize_widget）。
+const WIDGET_H: f64 = 132.0;
+/// 高度上限：内容再多也不让窗口占满屏幕（行会内部滚动）。
+pub const WIDGET_MAX_H: f64 = 380.0;
 
 /// 距屏幕工作区右/上边缘的初始偏移
 const EDGE_MARGIN: i32 = 24;
@@ -143,6 +146,19 @@ pub fn restore_on_startup(app: &AppHandle, shared: &Arc<Mutex<Inner>>) {
     if let Err(e) = ensure_widget(app, shared) {
         eprintln!("恢复桌面小组件失败: {e}");
     }
+}
+
+/// 按前端算出的内容高度调整窗口（宽度固定，高度夹在 [最小, WIDGET_MAX_H]）。
+///
+/// 为什么从 Rust 设尺寸而不在前端 `setSize`：前者不受 capabilities 限制，
+/// 也不用为小组件再开一条 `core:window:allow-set-size` 权限。
+pub fn resize(app: &AppHandle, height: f64) -> Result<(), String> {
+    let Some(win) = app.get_webview_window(WIDGET_LABEL) else {
+        return Ok(());
+    };
+    let h = height.clamp(80.0, WIDGET_MAX_H);
+    win.set_size(tauri::LogicalSize::new(WIDGET_W, h))
+        .map_err(|e| e.to_string())
 }
 
 /// 把小组件挪回主屏可见区域（供「重置位置」用，防止拖到已拔掉的外接屏上找不回来）。

@@ -19,3 +19,17 @@ export function fmtRemaining(sec: number): string | null {
   if (m > 0) return `${m}分钟`;
   return "不到1分钟";
 }
+
+/**
+ * 紧凑剩余时长（桌面小组件用）：4h42m / 42m / 3d2h。
+ * 小组件一行要放下「名称 + 剩余 + 百分比」，中文单位太占宽度。
+ */
+export function fmtRemainingShort(sec: number): string | null {
+  if (!(sec > 0)) return null;
+  const d = Math.floor(sec / 86400);
+  const h = Math.floor((sec % 86400) / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  if (d > 0) return `${d}d${h}h`;
+  if (h > 0) return `${h}h${m}m`;
+  return `${Math.max(1, m)}m`;
+}

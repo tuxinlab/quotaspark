@@ -109,6 +109,7 @@ pub fn run() {
             commands::save_widget_pos,
             commands::reset_widget_pos,
             commands::open_main_window,
+            commands::resize_widget,
             commands::set_auto_refresh,
         ])
         .setup(|app| {

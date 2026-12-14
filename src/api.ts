@@ -97,6 +97,8 @@ export const api = {
   saveWidgetPos: () => invoke<void>("save_widget_pos"),
   resetWidgetPos: () => invoke<void>("reset_widget_pos"),
   openMainWindow: () => invoke<void>("open_main_window"),
+  /** 小组件按内容自适应高度（前端测量后调用，逻辑像素） */
+  resizeWidget: (height: number) => invoke<void>("resize_widget", { height }),
   setAutoRefresh: (enabled: boolean, minutes: number) =>
     invoke<number>("set_auto_refresh", { enabled, minutes }),
   onChanged: (cb: () => void) => listen("state-changed", cb),

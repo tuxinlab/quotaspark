@@ -1,20 +1,17 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { api, type ProviderCard, type QuotaTier } from "./api";
-import { fmtRemaining, fmtTime } from "./time";
+import { fmtRemainingShort, fmtTime } from "./time";
 import { useThemeSync } from "./theme";
 import "./Widget.css";
 
 /**
  * 桌面小组件：只显示各供应商套餐的「五小时窗口」用量。
  *
- * 交互约定：
- * - 点行 → 打开主窗口；右上角「主界面」同效
- * - 行内 ↻ → 单独刷新该供应商额度
- * - 标题条可拖动移动窗口，位置由后端持久化
- *
- * 刻意不显示周/月档与余额：小组件的定位是「瞟一眼五小时窗口还剩多少」，
- * 信息一多就失去扫视价值。
+ * 刻意做轻：一行一个供应商（名称 + 剩余时长 + 百分比），
+ * 下面一条 2px 进度条，没有分隔线、没有底栏、没有逐行刷新按钮——
+ * 刷新收进标题栏（一次刷全部），需要看细节就点开主界面。
+ * 窗口高度随内容自适应（见底部的 ResizeObserver）。
  */
 
 /** 每 30 秒重渲染：让「剩余多久重置」保持新鲜 */
@@ -35,39 +32,30 @@ export function fiveHourTier(card: ProviderCard): QuotaTier | null {
 }
 
 function WidgetRow({ card }: { card: ProviderCard }) {
-  const [busy, setBusy] = useState(false);
   const tier = fiveHourTier(card);
   const pct = tier ? Math.min(100, Math.max(0, tier.utilization)) : 0;
   const remaining =
-    tier?.resets_at_ts != null ? fmtRemaining(tier.resets_at_ts - Date.now() / 1000) : null;
+    tier?.resets_at_ts != null ? fmtRemainingShort(tier.resets_at_ts - Date.now() / 1000) : null;
   const hot = pct >= 90;
 
   const open = () => {
     api.openMainWindow().catch(() => {});
   };
 
-  const refresh = async (e: React.MouseEvent) => {
-    e.stopPropagation();
-    if (busy) return;
-    setBusy(true);
-    try {
-      await api.queryQuota(card.id);
-    } catch {
-      /* 失败由后端写日志，小组件不弹错误 */
-    } finally {
-      setBusy(false);
-    }
-  };
-
+  // 百分比与剩余时长都拿不到时（查不到额度）给一句短提示，不占两行
   const status = tier
-    ? remaining
-      ? `剩余${remaining}`
-      : "窗口已重置"
+    ? remaining ?? "已重置"
     : card.quota?.ok
-      ? "无五小时窗口"
+      ? "无窗口"
       : card.quota
         ? "查询失败"
         : "未查询";
+
+  const title = tier
+    ? `${card.name}：五小时窗口已用 ${tier.utilization.toFixed(0)}%${
+        tier.resets_at ? `，${tier.resets_at} 重置` : ""
+      }（点击打开主界面）`
+    : `${card.name}：${status}（点击打开主界面）`;
 
   return (
     <div
@@ -76,7 +64,7 @@ function WidgetRow({ card }: { card: ProviderCard }) {
       data-name={card.name}
       role="button"
       tabIndex={0}
-      title={`${card.name}：点击打开主窗口`}
+      title={title}
       onClick={open}
       onKeyDown={(e) => {
         if (e.key === "Enter" || e.key === " ") {
@@ -85,27 +73,17 @@ function WidgetRow({ card }: { card: ProviderCard }) {
         }
       }}
     >
-      <div className="w-row-head">
+      <div className="w-line">
         <span className="w-name">{card.name}</span>
-        <span className={hot ? "w-pct hot" : "w-pct"}>
-          {tier ? `${tier.utilization.toFixed(0)}%` : "—"}
-        </span>
+        <span className={tier ? "w-rest" : "w-rest dim"}>{status}</span>
+        <span className={hot ? "w-pct hot" : "w-pct"}>{tier ? `${pct.toFixed(0)}%` : "—"}</span>
       </div>
-      <div className="w-bar">
-        <div className={hot ? "w-fill hot" : "w-fill"} style={{ width: `${pct}%` }} />
-      </div>
-      <div className="w-sub">
-        <span>{status}</span>
-        <button
-          className="w-refresh"
-          data-testid="widget-refresh"
-          title="刷新该供应商额度"
-          disabled={busy}
-          onClick={refresh}
-        >
-          {busy ? "···" : "↻"}
-        </button>
-      </div>
+      {/* 有数据才画进度条：空轨道在无数据的行上会被误看成行分隔线 */}
+      {tier && (
+        <div className="w-track">
+          <div className={hot ? "w-fill hot" : "w-fill"} style={{ width: `${pct}%` }} />
+        </div>
+      )}
     </div>
   );
 }
@@ -113,6 +91,8 @@ function WidgetRow({ card }: { card: ProviderCard }) {
 export default function Widget() {
   const [cards, setCards] = useState<ProviderCard[]>([]);
   const [error, setError] = useState("");
+  const [refreshing, setRefreshing] = useState(false);
+  const cardRef = useRef<HTMLDivElement>(null);
   useTicker(cards.length > 0);
   useThemeSync();
 
@@ -132,6 +112,27 @@ export default function Widget() {
       un.then((f) => f());
     };
   }, [refresh]);
+
+  // 只列「有五小时窗口」的供应商：supports_auto_empty 正是这个判定
+  // （按量计费只能查到余额、没有窗口，列出来只会显示「无五小时窗口」）。
+  // 注意不能用 supports_quota：它对按量计费也为 true。
+  const withWindow = cards.filter((c) => c.supports_auto_empty);
+  // 查不到额度的（接口临时失败 / Key 不对）不进列表：小窗只有几行的空间，
+  // 半屏都是「查询失败」纯属噪音。数量放进标题栏角标，点开主界面看详情。
+  const shown = withWindow.filter((c) => fiveHourTier(c) !== null);
+  const failedCount = withWindow.length - shown.length;
+  const latest = shown.reduce<number>((acc, c) => Math.max(acc, c.quota?.ts ?? 0), 0);
+
+  // 一次刷全部（标题栏的 ↻）：并发查，结果由后端 emit 回来
+  const refreshAll = async () => {
+    if (refreshing) return;
+    setRefreshing(true);
+    try {
+      await Promise.allSettled(withWindow.map((c) => api.queryQuota(c.id)));
+    } finally {
+      setRefreshing(false);
+    }
+  };
 
   // 拖动结束保存位置：用窗口的 onMoved 事件（原生拖动期间 WebView 收不到
   // mousemove，靠 DOM 事件会漏）。保存节流到最多每 500ms 一次。
@@ -166,15 +167,39 @@ export default function Widget() {
     return () => un?.();
   }, []);
 
-  // 只列「有五小时窗口」的供应商：supports_auto_empty 正是这个判定
-  // （按量计费只能查到余额、没有窗口，列出来只会显示「无五小时窗口」）。
-  // 注意不能用 supports_quota：它对按量计费也为 true。
-  const shown = cards.filter((c) => c.supports_auto_empty);
-  const latest = shown.reduce<number>((acc, c) => Math.max(acc, c.quota?.ts ?? 0), 0);
+  // 高度自适应：卡片是 auto 高度，窗口跟着内容伸缩。
+  // 宽度固定（268 逻辑 px，见 widget.rs）——按内容测宽在多语言/字体回退下
+  // 容易算偏（canvas 与 DOM 的字体解析不一致，实测会一路撑到上限），
+  // 而小窗本来就不该随名字长短变化。
+  // 内容区有 max-height，行太多时内部滚动而不是把窗口拉满屏幕。
+  useEffect(() => {
+    const el = cardRef.current;
+    if (!el) return;
+    let lastH = 0;
+    let timer: number | undefined;
+    const apply = () => {
+      // root 上下 padding 各 6px = 12；card 自成一块，量它即可
+      const wantH = Math.ceil(el.getBoundingClientRect().height + 12);
+      if (Math.abs(wantH - lastH) < 1) return;
+      lastH = wantH;
+      window.clearTimeout(timer);
+      // 等布局稳定一帧再改窗口，避免拖动/滚动时抖动
+      timer = window.setTimeout(
+        () => api.resizeWidget(wantH).catch(() => {}),
+        80,
+      );
+    };
+    const ro = new ResizeObserver(apply);
+    ro.observe(el);
+    return () => {
+      ro.disconnect();
+      window.clearTimeout(timer);
+    };
+  }, []);
 
   return (
     <div className="w-root" data-testid="widget-root">
-      <div className="w-card">
+      <div className="w-card" ref={cardRef}>
         {/* 标题条就是拖动区（data-tauri-drag-region 由 Tauri 注入脚本处理；
             按钮是 clickable 元素，不会被误当作拖动区） */}
         <div className="w-head" data-tauri-drag-region>
@@ -187,26 +212,45 @@ export default function Widget() {
           <span className="w-title" data-tauri-drag-region>
             五小时额度
           </span>
+          {failedCount > 0 && (
+            <span
+              className="w-warn"
+              data-testid="widget-failed-count"
+              title={`${failedCount} 家供应商查不到额度，点开主界面查看原因`}
+            >
+              {failedCount} 未查到
+            </span>
+          )}
           <button
-            className="w-open"
+            className="w-icon"
+            data-testid="widget-refresh"
+            title={latest > 0 ? `刷新额度（上次 ${fmtTime(latest)}）` : "刷新额度"}
+            disabled={refreshing}
+            onClick={refreshAll}
+          >
+            {refreshing ? "·" : "↻"}
+          </button>
+          <button
+            className="w-icon"
             data-testid="widget-open"
             title="打开额度火花主窗口"
             onClick={() => api.openMainWindow().catch(() => {})}
           >
-            主界面
+            ⤢
           </button>
         </div>
 
         <div className="w-body">
           {error && <div className="w-empty">{error}</div>}
-          {!error && !shown.length && <div className="w-empty">还没有可查询额度的供应商</div>}
+          {!error && !withWindow.length && (
+            <div className="w-empty">还没有可查询额度的供应商</div>
+          )}
+          {!error && withWindow.length > 0 && !shown.length && (
+            <div className="w-empty">额度查询失败，点标题栏 ↻ 重试</div>
+          )}
           {shown.map((c) => (
             <WidgetRow key={c.id} card={c} />
           ))}
-        </div>
-
-        <div className="w-foot">
-          <span>{latest > 0 ? `更新于 ${fmtTime(latest)}` : "尚无额度数据"}</span>
         </div>
       </div>
     </div>

@@ -577,13 +577,16 @@ await step("【小组件】面板默认关闭 → 开启后出现只读小组件
   if (!text.includes("五小时额度")) throw new Error(`小组件标题不对：${text.slice(0, 60)}`);
   if (text.includes("本周额度") || text.includes("本月额度"))
     throw new Error("小组件不应显示周/月额度");
-  // 窗口刚创建时 getProviders 还没返回：轮询等首行渲染
+  // 窗口刚创建时 getProviders 还没返回：轮询等首行渲染。
+  // 行只显示「查到了五小时窗口」的供应商，查询失败的收进标题栏角标；
+  // 所以这里等的是「有行或有失败角标」，两者都没有才算异常。
   await pollUntil(
     async () => {
       const n = await widgetPage.getByTestId("widget-row").count();
-      return { ok: n > 0, value: `${n} rows` };
+      const warn = await widgetPage.getByTestId("widget-failed-count").count();
+      return { ok: n > 0 || warn > 0, value: `${n} rows / ${warn} warn` };
     },
-    "小组件没有任何供应商行",
+    "小组件既没有供应商行也没有失败提示",
     10000,
   );
   // 窗口必须透明（圆角面板以外的区域不能有底色）
@@ -608,12 +611,20 @@ await step("【小组件】面板默认关闭 → 开启后出现只读小组件
   const leaked = shownNames.filter(n => unpinned.noWindow.includes(n));
   if (leaked.length)
     throw new Error(`小组件混入了没有五小时窗口的供应商：${leaked.join("、")}`);
-  if (!shownNames.some(n => unpinned.withWindow.includes(n)))
-    throw new Error(`小组件没有显示任何有窗口的供应商（${shownNames.join("、")}）`);
+  // 每一行都必须有二小时窗口档（不是靠名字猜）：直接查行内百分比是否有值
+  const badRows = await widgetPage
+    .locator('[data-testid="widget-row"]')
+    .evaluateAll(els =>
+      els
+        .filter(e => !/^\d+%$/.test(e.querySelector(".w-pct")?.textContent?.trim() ?? ""))
+        .map(e => e.dataset.name),
+    );
+  if (badRows.length)
+    throw new Error(`小组件行没有百分比数据：${badRows.join("、")}`);
   await widgetPage.screenshot({ path: `${SHOT_DIR}/12-widget.png` });
 });
 
-await step("【小组件】行内 ↻ 刷新真实触发额度查询（活动日志出现 quota 记录）", async () => {
+await step("【小组件】标题栏 ↻ 刷新真实触发额度查询（活动日志出现 quota 记录）", async () => {
   const widgetPage = context.pages().find(isWidgetPage);
   if (!widgetPage) throw new Error("小组件窗口不存在");
   const cutoff = Date.now();
@@ -659,7 +670,7 @@ await step("【小组件】位置持久化：移动窗口后配置记下坐标�
   );
 });
 
-await step("【小组件】点击行 → 打开并聚焦主窗口", async () => {
+await step("【小组件】点行 / ⤢ → 打开并聚焦主窗口", async () => {
   const widgetPage = context.pages().find(isWidgetPage);
   if (!widgetPage) throw new Error("小组件窗口不存在");
   // 先把主窗口藏起来
@@ -675,7 +686,12 @@ await step("【小组件】点击行 → 打开并聚焦主窗口", async () => 
   });
   if (hidden) throw new Error("主窗口未能隐藏，无法验证打开行为");
 
-  await widgetPage.getByTestId("widget-row").first().click();
+  // 优先点行（这是日常用法）；全部供应商都查询失败时没有行，退化成点标题栏 ⤢
+  if (await widgetPage.getByTestId("widget-row").count()) {
+    await widgetPage.getByTestId("widget-row").first().click();
+  } else {
+    await widgetPage.getByTestId("widget-open").click();
+  }
   await pollUntil(
     async () => {
       const vis = await page.evaluate(async () => {
