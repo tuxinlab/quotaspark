@@ -37,6 +37,11 @@ export function tierShortName(name: string): string {
   return TIER_SHORT[name] ?? name.replace("额度", "").slice(0, 2);
 }
 
+/** 圆环下方标签：明确写出「5h圆环」「周圆环」「月圆环」 */
+export function tierRingLabel(name: string): string {
+  return `${tierShortName(name)}圆环`;
+}
+
 /** 取五小时窗口档；没有该档的供应商（按量计费）在小组件里不显示 */
 export function fiveHourTier(card: ProviderCard): QuotaTier | null {
   return card.quota?.ok
@@ -92,7 +97,7 @@ function TierRing({ tier }: { tier: QuotaTier }) {
         </svg>
         <span className="w-ring-pct">{pct.toFixed(0)}</span>
       </div>
-      <span className="w-tier-label">{tierShortName(tier.name)}</span>
+      <span className="w-tier-label">{tierRingLabel(tier.name)}</span>
     </div>
   );
 }

@@ -248,12 +248,12 @@ body {
   color: var(--hot);
 }
 
-/* 环下短标签：5h / 周 / 月 */
+/* 环下标签：5h圆环 / 周圆环 / 月圆环 */
 .w-tier-label {
   font-size: 8.5px;
   line-height: 1.2;
   color: var(--faint);
-  letter-spacing: 0.02em;
+  letter-spacing: 0.01em;
   white-space: nowrap;
 }
 
