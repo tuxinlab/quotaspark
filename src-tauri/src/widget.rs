@@ -17,7 +17,7 @@ use tauri::{
 pub const WIDGET_LABEL: &str = "widget";
 
 /// 小组件逻辑尺寸（px）。高度按最多 4 个供应商估算，超出部分内部滚动。
-const WIDGET_W: f64 = 268.0;
+const WIDGET_W: f64 = 300.0;
 /// 初始高度：只是首帧的占位，随后前端按内容算高度（resize_widget）。
 const WIDGET_H: f64 = 132.0;
 /// 高度上限：内容再多也不让窗口占满屏幕（行会内部滚动）。

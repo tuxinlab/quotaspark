@@ -174,33 +174,36 @@ body {
   color: var(--hot);
 }
 
-/* ── 圆环列 ─────────────────────────────────────────── */
+/* ── 圆环列：档位名 + 圆环 横向并排（5h ◯  周 ◯  月 ◯）── */
 
 .w-tiers {
   display: flex;
-  align-items: flex-start;
-  gap: 5px;
+  align-items: center;
+  gap: 8px;
   flex-shrink: 0;
 }
 
+/* 单个档位：左标签（定宽，保证各档位纵向对齐）+ 右圆环 */
 .w-tier {
   display: flex;
-  flex-direction: column;
+  flex-direction: row;
   align-items: center;
-  gap: 1px;
-  width: 32px;
+  gap: 3px;
+  width: 42px;
+  flex-shrink: 0;
 }
 
 /* 缺档位时的占位：同宽不画，保证同档位在各行上下对齐 */
 .w-tier-slot {
-  width: 32px;
+  width: 42px;
   flex-shrink: 0;
 }
 
 .w-ring-wrap {
   position: relative;
-  width: 30px;
-  height: 30px;
+  width: 26px;
+  height: 26px;
+  flex-shrink: 0;
 }
 
 .w-ring {
@@ -237,7 +240,7 @@ body {
   align-items: center;
   justify-content: center;
   font-family: var(--font-num);
-  font-size: 10px;
+  font-size: 9.5px;
   font-weight: 650;
   font-variant-numeric: tabular-nums;
   color: var(--text);
@@ -248,11 +251,15 @@ body {
   color: var(--hot);
 }
 
-/* 环下标签：5h圆环 / 周圆环 / 月圆环 */
+/* 档位名在圆环左侧：5h / 周 / 月；定宽右对齐，各档位上下对齐 */
 .w-tier-label {
-  font-size: 8.5px;
+  width: 13px;
+  text-align: right;
+  flex-shrink: 0;
+  font-family: var(--font-num);
+  font-size: 9.5px;
   line-height: 1.2;
-  color: var(--faint);
+  color: var(--muted);
   letter-spacing: 0.01em;
   white-space: nowrap;
 }

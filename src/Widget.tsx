@@ -37,11 +37,6 @@ export function tierShortName(name: string): string {
   return TIER_SHORT[name] ?? name.replace("额度", "").slice(0, 2);
 }
 
-/** 圆环下方标签：明确写出「5h圆环」「周圆环」「月圆环」 */
-export function tierRingLabel(name: string): string {
-  return `${tierShortName(name)}圆环`;
-}
-
 /** 取五小时窗口档；没有该档的供应商（按量计费）在小组件里不显示 */
 export function fiveHourTier(card: ProviderCard): QuotaTier | null {
   return card.quota?.ok
@@ -65,7 +60,7 @@ const RING_C = 2 * Math.PI * RING_R;
  */
 const RING_SLOTS: string[][] = [["五小时窗口"], ["本周额度"], ["本月额度", "本期额度"]];
 
-/** 单个档位的圆环：已用比例画弧，中心是百分比，环下是短标签 */
+/** 单个档位：档位名在左、圆环在右，横向并排（5h ◯  周 ◯  月 ◯） */
 function TierRing({ tier }: { tier: QuotaTier }) {
   const pct = Math.min(100, Math.max(0, tier.utilization));
   const hot = pct >= 90;
@@ -81,6 +76,7 @@ function TierRing({ tier }: { tier: QuotaTier }) {
       data-tier={tier.name}
       title={hint}
     >
+      <span className="w-tier-label">{tierShortName(tier.name)}</span>
       <div className="w-ring-wrap">
         <svg className="w-ring" viewBox="0 0 32 32" aria-hidden>
           <circle className="w-ring-bg" cx="16" cy="16" r={RING_R} />
@@ -97,7 +93,6 @@ function TierRing({ tier }: { tier: QuotaTier }) {
         </svg>
         <span className="w-ring-pct">{pct.toFixed(0)}</span>
       </div>
-      <span className="w-tier-label">{tierRingLabel(tier.name)}</span>
     </div>
   );
 }

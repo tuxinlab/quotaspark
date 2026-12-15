@@ -620,7 +620,7 @@ await step("【小组件】面板默认关闭 → 开启后出现只读小组件
       const labels = [...row.querySelectorAll(".w-tier-label")].map(e => e.textContent.trim());
       if (!rings.length) bad.push(`${row.dataset.name}: 没有圆环`);
       if (pcts.some(t => !/^\d+$/.test(t))) bad.push(`${row.dataset.name}: 环心不是数字 ${pcts}`);
-      if (labels.some(t => !/^(5h|周|月|期)圆环$/.test(t))) bad.push(`${row.dataset.name}: 标签异常 ${labels}`);
+      if (labels.some(t => !/^(5h|周|月|期)$/.test(t))) bad.push(`${row.dataset.name}: 标签异常 ${labels}`);
     }
     return { bad, rows: rows.length };
   });
