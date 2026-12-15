@@ -575,8 +575,9 @@ await step("【小组件】面板默认关闭 → 开启后出现只读小组件
   await widgetPage.getByTestId("widget-root").waitFor({ timeout: 8000 });
   const text = await widgetPage.getByTestId("widget-root").innerText();
   if (!text.includes("五小时额度")) throw new Error(`小组件标题不对：${text.slice(0, 60)}`);
-  if (text.includes("本周额度") || text.includes("本月额度"))
-    throw new Error("小组件不应显示周/月额度");
+  // 默认只显示五小时窗口；周/月档要在悬浮时才展开
+  if (text.includes("本周") || text.includes("本月"))
+    throw new Error("小组件默认不应显示周/月额度");
   // 窗口刚创建时 getProviders 还没返回：轮询等首行渲染。
   // 行只显示「查到了五小时窗口」的供应商，查询失败的收进标题栏角标；
   // 所以这里等的是「有行或有失败角标」，两者都没有才算异常。
@@ -622,6 +623,41 @@ await step("【小组件】面板默认关闭 → 开启后出现只读小组件
   if (badRows.length)
     throw new Error(`小组件行没有百分比数据：${badRows.join("、")}`);
   await widgetPage.screenshot({ path: `${SHOT_DIR}/12-widget.png` });
+});
+
+await step("【小组件】悬浮某行 → 行内展开周/月档，移开后收起", async () => {
+  const widgetPage = context.pages().find(isWidgetPage);
+  if (!widgetPage) throw new Error("小组件窗口不存在");
+  const rows = widgetPage.getByTestId("widget-row");
+  const n = await rows.count();
+  if (!n) throw new Error("没有可悬浮的供应商行");
+  // 有的供应商只有五小时窗口（没有周/月档，悬浮不展开）；
+  // 依次悬浮找到第一个会展开的行。
+  let opened = false;
+  let openedName = "";
+  for (let i = 0; i < n && !opened; i++) {
+    const name = await rows.nth(i).getAttribute("data-name");
+    await rows.nth(i).hover();
+    await widgetPage.waitForTimeout(350);
+    if (await widgetPage.getByTestId("widget-more").count()) {
+      const t = await widgetPage.getByTestId("widget-more").innerText();
+      if (/本周|本月|本期/.test(t)) {
+        opened = true;
+        openedName = name ?? `row-${i}`;
+      }
+    }
+  }
+  if (!opened) throw new Error("没有任何一行悬浮后展开周/月档");
+  // 移开鼠标 → 收起
+  await widgetPage.mouse.move(2, 2);
+  await pollUntil(
+    async () => {
+      const more = await widgetPage.getByTestId("widget-more").count();
+      return { ok: more === 0, value: `${more} more blocks` };
+    },
+    `鼠标移开后「${openedName}」的周/月档没有收起`,
+    4000,
+  );
 });
 
 await step("【小组件】标题栏 ↻ 刷新真实触发额度查询（活动日志出现 quota 记录）", async () => {

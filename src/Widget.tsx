@@ -31,8 +31,37 @@ export function fiveHourTier(card: ProviderCard): QuotaTier | null {
     : null;
 }
 
+/**
+ * 其余档位（本周额度 / 本月额度 / 本期额度）。
+ *
+ * 默认不显示，悬浮某一行时才在行内展开——小组件的定位是「瞟一眼五小时」，
+ * 周/月是偶尔想确认的次要信息。按「排除五小时」而不是列举名称：不同供应商
+ * 的档位组合不一样（智谱只有本周、火山有本周+本月、MiMo 是本期）。
+ */
+export function extraTiers(card: ProviderCard): QuotaTier[] {
+  if (!card.quota?.ok) return [];
+  return card.quota.tiers.filter((t) => t.name !== "五小时窗口");
+}
+
+function MoreRow({ tier }: { tier: QuotaTier }) {
+  const pct = Math.min(100, Math.max(0, tier.utilization));
+  const remaining =
+    tier.resets_at_ts != null ? fmtRemainingShort(tier.resets_at_ts - Date.now() / 1000) : null;
+  return (
+    <div className="w-more-row">
+      <span className="w-more-name">{tier.name.replace("额度", "")}</span>
+      <span className="w-more-rest">{remaining ?? ""}</span>
+      <span className={pct >= 90 ? "w-more-pct hot" : "w-more-pct"}>{pct.toFixed(0)}%</span>
+    </div>
+  );
+}
+
 function WidgetRow({ card }: { card: ProviderCard }) {
+  const [hover, setHover] = useState(false);
   const tier = fiveHourTier(card);
+  const extras = extraTiers(card);
+  // 悬浮展开：只有真存在周/月档位才展开，否则保持安静（不显示“无”）
+  const showMore = hover && extras.length > 0;
   const pct = tier ? Math.min(100, Math.max(0, tier.utilization)) : 0;
   const remaining =
     tier?.resets_at_ts != null ? fmtRemainingShort(tier.resets_at_ts - Date.now() / 1000) : null;
@@ -51,11 +80,13 @@ function WidgetRow({ card }: { card: ProviderCard }) {
         ? "查询失败"
         : "未查询";
 
-  const title = tier
+  // 不再挂原生 title：浏览器提示框会盖住悬浮展开的周/月档，且现在悬浮本身
+  // 已经给出了完整信息（主界面仍是点击打开）。无障碍用 aria-label。
+  const aria = tier
     ? `${card.name}：五小时窗口已用 ${tier.utilization.toFixed(0)}%${
         tier.resets_at ? `，${tier.resets_at} 重置` : ""
-      }（点击打开主界面）`
-    : `${card.name}：${status}（点击打开主界面）`;
+      }`
+    : `${card.name}：${status}`;
 
   return (
     <div
@@ -64,8 +95,10 @@ function WidgetRow({ card }: { card: ProviderCard }) {
       data-name={card.name}
       role="button"
       tabIndex={0}
-      title={title}
+      aria-label={`${aria}（点击打开主界面）`}
       onClick={open}
+      onMouseEnter={() => setHover(true)}
+      onMouseLeave={() => setHover(false)}
       onKeyDown={(e) => {
         if (e.key === "Enter" || e.key === " ") {
           e.preventDefault();
@@ -82,6 +115,13 @@ function WidgetRow({ card }: { card: ProviderCard }) {
       {tier && (
         <div className="w-track">
           <div className={hot ? "w-fill hot" : "w-fill"} style={{ width: `${pct}%` }} />
+        </div>
+      )}
+      {showMore && (
+        <div className="w-more" data-testid="widget-more">
+          {extras.map((t) => (
+            <MoreRow key={t.name} tier={t} />
+          ))}
         </div>
       )}
     </div>

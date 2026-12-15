@@ -202,6 +202,54 @@ body {
   background: var(--hot);
 }
 
+/* ── 悬浮展开的周/月档 ──────────────────────────────── */
+
+.w-more {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 3px;
+  padding-left: 6px;
+  /* 左侧一道细竖线：表示这是同一供应商的下一层信息 */
+  border-left: 1px solid var(--line-strong);
+}
+
+.w-more-row {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 10.5px;
+  color: var(--muted);
+}
+
+.w-more-name {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.w-more-rest {
+  font-family: var(--font-num);
+  font-variant-numeric: tabular-nums;
+  color: var(--faint);
+  flex-shrink: 0;
+}
+
+.w-more-pct {
+  font-family: var(--font-num);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  min-width: 26px;
+  text-align: right;
+  flex-shrink: 0;
+}
+
+.w-more-pct.hot {
+  color: var(--hot);
+}
+
 .w-empty {
   padding: 14px 10px;
   text-align: center;
