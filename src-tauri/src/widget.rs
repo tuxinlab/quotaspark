@@ -17,7 +17,10 @@ use tauri::{
 pub const WIDGET_LABEL: &str = "widget";
 
 /// 小组件逻辑尺寸（px）。高度按最多 4 个供应商估算，超出部分内部滚动。
-const WIDGET_W: f64 = 300.0;
+/// 窗口宽度（逻辑像素）。300 时名字列很宽（最长「火山Agentplan---dyc」也不截断），
+/// 但横向排开三个档位后整体偏宽；收窄到 272 让名字列按需省略，
+/// 完整名称由行上悬浮 title 给出。
+const WIDGET_W: f64 = 272.0;
 /// 初始高度：只是首帧的占位，随后前端按内容算高度（resize_widget）。
 const WIDGET_H: f64 = 132.0;
 /// 高度上限：内容再多也不让窗口占满屏幕（行会内部滚动）。

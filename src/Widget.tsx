@@ -136,7 +136,8 @@ function WidgetRow({ card }: { card: ProviderCard }) {
       }}
     >
       <div className="w-main">
-        <span className="w-name">{card.name}</span>
+        {/* title：名称被省略号截断时，悬浮显示完整名称 */}
+        <span className="w-name" title={card.name}>{card.name}</span>
         {status && <span className={hot ? "w-sub hot" : "w-sub"}>{status}</span>}
       </div>
       <div className="w-tiers">
