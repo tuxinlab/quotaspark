@@ -575,9 +575,6 @@ await step("【小组件】面板默认关闭 → 开启后出现只读小组件
   await widgetPage.getByTestId("widget-root").waitFor({ timeout: 8000 });
   const text = await widgetPage.getByTestId("widget-root").innerText();
   if (!text.includes("五小时额度")) throw new Error(`小组件标题不对：${text.slice(0, 60)}`);
-  // 默认只显示五小时窗口；周/月档要在悬浮时才展开
-  if (text.includes("本周") || text.includes("本月"))
-    throw new Error("小组件默认不应显示周/月额度");
   // 窗口刚创建时 getProviders 还没返回：轮询等首行渲染。
   // 行只显示「查到了五小时窗口」的供应商，查询失败的收进标题栏角标；
   // 所以这里等的是「有行或有失败角标」，两者都没有才算异常。
@@ -612,52 +609,58 @@ await step("【小组件】面板默认关闭 → 开启后出现只读小组件
   const leaked = shownNames.filter(n => unpinned.noWindow.includes(n));
   if (leaked.length)
     throw new Error(`小组件混入了没有五小时窗口的供应商：${leaked.join("、")}`);
-  // 每一行都必须有二小时窗口档（不是靠名字猜）：直接查行内百分比是否有值
-  const badRows = await widgetPage
-    .locator('[data-testid="widget-row"]')
-    .evaluateAll(els =>
-      els
-        .filter(e => !/^\d+%$/.test(e.querySelector(".w-pct")?.textContent?.trim() ?? ""))
-        .map(e => e.dataset.name),
-    );
-  if (badRows.length)
-    throw new Error(`小组件行没有百分比数据：${badRows.join("、")}`);
+  // 圆环视图：每行右侧的圆环数与后端返回的档位数一致，
+  // 环心是百分比数字，环下是短标签（5h / 周 / 月 / 期）
+  const ringCheck = await widgetPage.evaluate(() => {
+    const rows = [...document.querySelectorAll('[data-testid="widget-row"]')];
+    const bad = [];
+    for (const row of rows) {
+      const rings = [...row.querySelectorAll('[data-testid="widget-tier"]')];
+      const pcts = [...row.querySelectorAll(".w-ring-pct")].map(e => e.textContent.trim());
+      const labels = [...row.querySelectorAll(".w-tier-label")].map(e => e.textContent.trim());
+      if (!rings.length) bad.push(`${row.dataset.name}: 没有圆环`);
+      if (pcts.some(t => !/^\d+$/.test(t))) bad.push(`${row.dataset.name}: 环心不是数字 ${pcts}`);
+      if (labels.some(t => !/^(5h|周|月|期)$/.test(t))) bad.push(`${row.dataset.name}: 标签异常 ${labels}`);
+    }
+    return { bad, rows: rows.length };
+  });
+  if (ringCheck.bad.length) throw new Error(`圆环渲染异常：${ringCheck.bad.join("；")}`);
   await widgetPage.screenshot({ path: `${SHOT_DIR}/12-widget.png` });
 });
 
-await step("【小组件】悬浮某行 → 行内展开周/月档，移开后收起", async () => {
+await step("【小组件】圆环数量与档位数一致（最多三个：5h / 周 / 月）", async () => {
   const widgetPage = context.pages().find(isWidgetPage);
   if (!widgetPage) throw new Error("小组件窗口不存在");
-  const rows = widgetPage.getByTestId("widget-row");
-  const n = await rows.count();
-  if (!n) throw new Error("没有可悬浮的供应商行");
-  // 有的供应商只有五小时窗口（没有周/月档，悬浮不展开）；
-  // 依次悬浮找到第一个会展开的行。
-  let opened = false;
-  let openedName = "";
-  for (let i = 0; i < n && !opened; i++) {
-    const name = await rows.nth(i).getAttribute("data-name");
-    await rows.nth(i).hover();
-    await widgetPage.waitForTimeout(350);
-    if (await widgetPage.getByTestId("widget-more").count()) {
-      const t = await widgetPage.getByTestId("widget-more").innerText();
-      if (/本周|本月|本期/.test(t)) {
-        opened = true;
-        openedName = name ?? `row-${i}`;
-      }
-    }
-  }
-  if (!opened) throw new Error("没有任何一行悬浮后展开周/月档");
-  // 移开鼠标 → 收起
-  await widgetPage.mouse.move(2, 2);
-  await pollUntil(
-    async () => {
-      const more = await widgetPage.getByTestId("widget-more").count();
-      return { ok: more === 0, value: `${more} more blocks` };
-    },
-    `鼠标移开后「${openedName}」的周/月档没有收起`,
-    4000,
+  // 从后端拿每个供应商的真实档位列表，和小组件里的圆环逐个对齐
+  const cards = await page.evaluate(async () => {
+    const { api } = await import("/src/api.ts");
+    return (await api.getProviders()).map(c => ({
+      name: c.name,
+      supportsWindow: c.supports_auto_empty,
+      tiers: c.quota?.ok ? c.quota.tiers.map(t => t.name) : [],
+    }));
+  });
+  const ringRows = await widgetPage.evaluate(() =>
+    [...document.querySelectorAll('[data-testid="widget-row"]')].map(row => ({
+      name: row.dataset.name,
+      rings: [...row.querySelectorAll('[data-testid="widget-tier"]')].map(e => e.dataset.tier),
+    })),
   );
+  if (!ringRows.length) throw new Error("小组件没有供应商行");
+  let maxRings = 0;
+  for (const r of ringRows) {
+    const card = cards.find(c => c.name === r.name);
+    if (!card) throw new Error(`未知供应商行：${r.name}`);
+    if (r.rings.length !== card.tiers.length)
+      throw new Error(
+        `「${r.name}」圆环数 ${r.rings.length} 与档位数 ${card.tiers.length} 不一致（${card.tiers.join(",")}）`,
+      );
+    // 顺序也要一致：5h 在最左，其次周、月
+    if (JSON.stringify(r.rings) !== JSON.stringify(card.tiers))
+      throw new Error(`「${r.name}」圆环顺序不对：${r.rings.join(",")} vs ${card.tiers.join(",")}`);
+    maxRings = Math.max(maxRings, r.rings.length);
+  }
+  if (maxRings > 3) throw new Error(`单行圆环超过 3 个：${maxRings}`);
 });
 
 await step("【小组件】标题栏 ↻ 刷新真实触发额度查询（活动日志出现 quota 记录）", async () => {

@@ -74,14 +74,6 @@ for (let i = 0; i < 40; i++) {
 if (!widgetPage) throw new Error("小组件窗口没有出现");
 await widgetPage.getByTestId("widget-root").waitFor({ timeout: 8000 });
 await widgetPage.waitForTimeout(2500); // 等额度数据与主题同步
-// 鼠标移到窗口外：不然后台鼠标恰好停在组件上，第一行会被动进入悬浮态，
-// 拍出「周/月档展开」的图，不是 README 要展示的默认视图。
-await page.mouse.move(2, 2);
-// 文档自检：默认视图只应出现五小时额度，周/月档要等悬浮才展开
-const widgetText = await widgetPage.getByTestId("widget-root").innerText();
-if (widgetText.includes("本周") || widgetText.includes("本月")) {
-  console.warn("提示：小组件默认视图出现了周/月档，可能鼠标停在行上");
-}
 await widgetPage.screenshot({ path: "docs/screenshot-widget.png" });
 console.log("widget ✓");
 if (!wasEnabled) {

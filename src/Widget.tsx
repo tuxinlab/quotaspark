@@ -6,10 +6,11 @@ import { useThemeSync } from "./theme";
 import "./Widget.css";
 
 /**
- * 桌面小组件：只显示各供应商套餐的「五小时窗口」用量。
+ * 桌面小组件：每个供应商一行，右侧用圆环显示各档位已用百分比。
  *
- * 刻意做轻：一行一个供应商（名称 + 剩余时长 + 百分比），
- * 下面一条 2px 进度条，没有分隔线、没有底栏、没有逐行刷新按钮——
+ * 一行里最多三个圆环（五小时窗口 = 5h、本周 = 周、本月 = 月），
+ * 圆环中心是已用百分比数字、环下是档位短标签；鼠标悬停圆环看重置时间
+ * 与剩余时长。没有进度条，也没有悬浮展开——所有档位一眼可见。
  * 刷新收进标题栏（一次刷全部），需要看细节就点开主界面。
  * 窗口高度随内容自适应（见底部的 ResizeObserver）。
  */
@@ -24,6 +25,18 @@ function useTicker(active: boolean) {
   }, [active]);
 }
 
+/** 档位短标签：小组件里只放得下两三个字 */
+const TIER_SHORT: Record<string, string> = {
+  "五小时窗口": "5h",
+  "本周额度": "周",
+  "本月额度": "月",
+  "本期额度": "期",
+};
+
+export function tierShortName(name: string): string {
+  return TIER_SHORT[name] ?? name.replace("额度", "").slice(0, 2);
+}
+
 /** 取五小时窗口档；没有该档的供应商（按量计费）在小组件里不显示 */
 export function fiveHourTier(card: ProviderCard): QuotaTier | null {
   return card.quota?.ok
@@ -31,62 +44,80 @@ export function fiveHourTier(card: ProviderCard): QuotaTier | null {
     : null;
 }
 
-/**
- * 其余档位（本周额度 / 本月额度 / 本期额度）。
- *
- * 默认不显示，悬浮某一行时才在行内展开——小组件的定位是「瞟一眼五小时」，
- * 周/月是偶尔想确认的次要信息。按「排除五小时」而不是列举名称：不同供应商
- * 的档位组合不一样（智谱只有本周、火山有本周+本月、MiMo 是本期）。
- */
-export function extraTiers(card: ProviderCard): QuotaTier[] {
-  if (!card.quota?.ok) return [];
-  return card.quota.tiers.filter((t) => t.name !== "五小时窗口");
+/** 该供应商查到的全部档位（按后端给出的顺序：5h → 周 → 月） */
+export function cardTiers(card: ProviderCard): QuotaTier[] {
+  return card.quota?.ok ? card.quota.tiers : [];
 }
 
-function MoreRow({ tier }: { tier: QuotaTier }) {
+const RING_R = 13;
+const RING_C = 2 * Math.PI * RING_R;
+
+/**
+ * 圆环固定槽位：5h / 周 / 月。
+ * 不同供应商档位数不同（有的只有 5h+周，有的 5h+周+月），固定槽位才能让
+ * 同一档位在各行上下对齐；缺的档位留一个同宽空位占位（不画圆）。
+ * 「本期额度」（MiMo，周期不定）放进「月」这一列。
+ */
+const RING_SLOTS: string[][] = [["五小时窗口"], ["本周额度"], ["本月额度", "本期额度"]];
+
+/** 单个档位的圆环：已用比例画弧，中心是百分比，环下是短标签 */
+function TierRing({ tier }: { tier: QuotaTier }) {
   const pct = Math.min(100, Math.max(0, tier.utilization));
+  const hot = pct >= 90;
   const remaining =
     tier.resets_at_ts != null ? fmtRemainingShort(tier.resets_at_ts - Date.now() / 1000) : null;
+  const hint = `${tier.name}：已用 ${tier.utilization.toFixed(0)}%${
+    remaining ? `，剩余${remaining}` : ""
+  }${tier.resets_at ? `，${tier.resets_at} 重置` : ""}`;
   return (
-    <div className="w-more-row">
-      <span className="w-more-name">{tier.name.replace("额度", "")}</span>
-      <span className="w-more-rest">{remaining ?? ""}</span>
-      <span className={pct >= 90 ? "w-more-pct hot" : "w-more-pct"}>{pct.toFixed(0)}%</span>
+    <div
+      className={hot ? "w-tier hot" : "w-tier"}
+      data-testid="widget-tier"
+      data-tier={tier.name}
+      title={hint}
+    >
+      <div className="w-ring-wrap">
+        <svg className="w-ring" viewBox="0 0 32 32" aria-hidden>
+          <circle className="w-ring-bg" cx="16" cy="16" r={RING_R} />
+          {pct > 0 && (
+            <circle
+              className="w-ring-fg"
+              cx="16"
+              cy="16"
+              r={RING_R}
+              strokeDasharray={RING_C}
+              strokeDashoffset={RING_C * (1 - pct / 100)}
+            />
+          )}
+        </svg>
+        <span className="w-ring-pct">{pct.toFixed(0)}</span>
+      </div>
+      <span className="w-tier-label">{tierShortName(tier.name)}</span>
     </div>
   );
 }
 
 function WidgetRow({ card }: { card: ProviderCard }) {
-  const [hover, setHover] = useState(false);
-  const tier = fiveHourTier(card);
-  const extras = extraTiers(card);
-  // 悬浮展开：只有真存在周/月档位才展开，否则保持安静（不显示“无”）
-  const showMore = hover && extras.length > 0;
-  const pct = tier ? Math.min(100, Math.max(0, tier.utilization)) : 0;
+  const tiers = cardTiers(card);
+  const five = fiveHourTier(card);
+  const pct = five ? Math.min(100, Math.max(0, five.utilization)) : 0;
   const remaining =
-    tier?.resets_at_ts != null ? fmtRemainingShort(tier.resets_at_ts - Date.now() / 1000) : null;
+    five?.resets_at_ts != null ? fmtRemainingShort(five.resets_at_ts - Date.now() / 1000) : null;
   const hot = pct >= 90;
 
   const open = () => {
     api.openMainWindow().catch(() => {});
   };
 
-  // 百分比与剩余时长都拿不到时（查不到额度）给一句短提示，不占两行
-  const status = tier
-    ? remaining ?? "已重置"
-    : card.quota?.ok
-      ? "无窗口"
-      : card.quota
-        ? "查询失败"
-        : "未查询";
+  // 五小时窗口的重置倒计时放在名称下方；没有该档就没有这行小字
+  const status = five ? (remaining ?? "已重置") : "";
 
-  // 不再挂原生 title：浏览器提示框会盖住悬浮展开的周/月档，且现在悬浮本身
-  // 已经给出了完整信息（主界面仍是点击打开）。无障碍用 aria-label。
-  const aria = tier
-    ? `${card.name}：五小时窗口已用 ${tier.utilization.toFixed(0)}%${
-        tier.resets_at ? `，${tier.resets_at} 重置` : ""
-      }`
-    : `${card.name}：${status}`;
+  const aria =
+    tiers.length > 0
+      ? `${card.name}：${tiers
+          .map(t => `${tierShortName(t.name)}已用 ${t.utilization.toFixed(0)}%`)
+          .join("，")}`
+      : `${card.name}：无额度数据`;
 
   return (
     <div
@@ -97,8 +128,6 @@ function WidgetRow({ card }: { card: ProviderCard }) {
       tabIndex={0}
       aria-label={`${aria}（点击打开主界面）`}
       onClick={open}
-      onMouseEnter={() => setHover(true)}
-      onMouseLeave={() => setHover(false)}
       onKeyDown={(e) => {
         if (e.key === "Enter" || e.key === " ") {
           e.preventDefault();
@@ -106,24 +135,27 @@ function WidgetRow({ card }: { card: ProviderCard }) {
         }
       }}
     >
-      <div className="w-line">
+      <div className="w-main">
         <span className="w-name">{card.name}</span>
-        <span className={tier ? "w-rest" : "w-rest dim"}>{status}</span>
-        <span className={hot ? "w-pct hot" : "w-pct"}>{tier ? `${pct.toFixed(0)}%` : "—"}</span>
+        {status && <span className={hot ? "w-sub hot" : "w-sub"}>{status}</span>}
       </div>
-      {/* 有数据才画进度条：空轨道在无数据的行上会被误看成行分隔线 */}
-      {tier && (
-        <div className="w-track">
-          <div className={hot ? "w-fill hot" : "w-fill"} style={{ width: `${pct}%` }} />
-        </div>
-      )}
-      {showMore && (
-        <div className="w-more" data-testid="widget-more">
-          {extras.map((t) => (
-            <MoreRow key={t.name} tier={t} />
+      <div className="w-tiers">
+        {RING_SLOTS.map((names, i) => {
+          const tier = tiers.find((t) => names.includes(t.name));
+          return tier ? (
+            <TierRing key={i} tier={tier} />
+          ) : (
+            // 固定槽位占位：保持同档位在各行纵向对齐
+            <span key={i} className="w-tier-slot" aria-hidden />
+          );
+        })}
+        {/* 兜底：新增的未知档位不吞掉，接在固定槽位后面 */}
+        {tiers
+          .filter((t) => !RING_SLOTS.some((names) => names.includes(t.name)))
+          .map((t) => (
+            <TierRing key={t.name} tier={t} />
           ))}
-        </div>
-      )}
+      </div>
     </div>
   );
 }
@@ -159,7 +191,8 @@ export default function Widget() {
   const withWindow = cards.filter((c) => c.supports_auto_empty);
   // 查不到额度的（接口临时失败 / Key 不对）不进列表：小窗只有几行的空间，
   // 半屏都是「查询失败」纯属噪音。数量放进标题栏角标，点开主界面看详情。
-  const shown = withWindow.filter((c) => fiveHourTier(c) !== null);
+  // 有档位就显示（极少数只有月档的供应商也让它出现，给一个圆环）。
+  const shown = withWindow.filter((c) => cardTiers(c).length > 0);
   const failedCount = withWindow.length - shown.length;
   const latest = shown.reduce<number>((acc, c) => Math.max(acc, c.quota?.ts ?? 0), 0);
 
